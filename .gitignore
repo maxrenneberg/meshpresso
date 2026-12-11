@@ -1,0 +1,17 @@
+node_modules/
+webchat/daten*/
+app/ios/
+app/android/
+app/.expo/
+app/dist/
+*.ipa
+*.apk
+*.aab
+*.xcarchive
+*.p8
+*.p12
+*.jks
+*.env
+.env*
+.DS_Store
+__pycache__/

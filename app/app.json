@@ -1,0 +1,46 @@
+{
+  "expo": {
+    "name": "Meshpresso",
+    "slug": "maschenpost",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "automatic",
+    "ios": {
+      "bundleIdentifier": "com.nautilus.maschenpost",
+      "buildNumber": "6",
+      "supportsTablet": false,
+      "infoPlist": {
+        "ITSAppUsesNonExemptEncryption": false,
+        "NSBluetoothAlwaysUsageDescription": "Meshpresso verbindet sich per Bluetooth mit deinem Meshtastic-Funkgerät, um Nachrichten zu senden und zu empfangen."
+      }
+    },
+    "android": {
+      "package": "com.nautilus.maschenpost",
+      "adaptiveIcon": {
+        "backgroundColor": "#128C7E",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "versionCode": 2
+    },
+    "plugins": [
+      [
+        "react-native-ble-plx",
+        {
+          "isBackgroundEnabled": false,
+          "neverForLocation": true,
+          "bluetoothAlwaysPermission": "Meshpresso verbindet sich per Bluetooth mit deinem Meshtastic-Funkgerät, um Nachrichten zu senden und zu empfangen."
+        }
+      ],
+      "expo-build-properties",
+      [
+        "expo-notifications",
+        {
+          "enableBackgroundRemoteNotifications": false
+        }
+      ]
+    ]
+  }
+}

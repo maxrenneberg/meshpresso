@@ -1,0 +1,106 @@
+// Verbindungswege der App: Bluetooth zum eigenen Funkgerät, sonst die Brücke (Funkgerät am Server, übers Internet).
+// Automatik: erst das zuletzt genutzte Funkgerät per Bluetooth, klappt das nicht und ist eine Brücke eingerichtet, die Brücke.
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import * as Notifications from 'expo-notifications';
+import { Platform } from 'react-native';
+import { kern } from './kernInstanz';
+import { warteAufBluetooth, verbindeBle } from './mesh/ble';
+import { verbindeBruecke, sendeProtokoll, meldePush } from './mesh/bruecke';
+
+const LETZTES_GERAET = 'maschenpost-geraet';
+const BRUECKE = 'maschenpost-bruecke';
+export const STANDARD_BRUECKE = { adresse: '', passwort: '', name: '', push: true, oeffentlichMelden: false };
+
+let verbindung = null; // { trenne, art }
+let laeuft = null;
+export const aktuelleArt = () => (verbindung ? verbindung.art : null);
+
+export async function ladeBruecke() {
+  try { const t = await AsyncStorage.getItem(BRUECKE); return t ? { ...STANDARD_BRUECKE, ...JSON.parse(t) } : { ...STANDARD_BRUECKE }; }
+  catch (e) { return { ...STANDARD_BRUECKE }; }
+}
+export async function sichereBruecke(b) { await AsyncStorage.setItem(BRUECKE, JSON.stringify(b)); }
+export const brueckeEingerichtet = (b) => !!(b && b.adresse && b.passwort);
+
+export async function trenne() {
+  const v = verbindung; verbindung = null;
+  if (v) { try { await v.trenne(); } catch (e) { /* egal */ } }
+}
+
+export async function verbindeFunkgeraet(id) {
+  await trenne();
+  kern.textPraefix = '';
+  const v = await verbindeBle(kern, id, { aufGetrennt: () => { if (verbindung && verbindung.art === 'bluetooth') verbindung = null; } });
+  verbindung = { ...v, art: 'bluetooth' };
+  await AsyncStorage.setItem(LETZTES_GERAET, id);
+}
+
+/** Zeitpunkt der letzten empfangenen Nachricht (minus Puffer) – ab da holt die Brücke nach */
+function letzteEmpfangen() {
+  let z = 0;
+  for (const liste of kern.chats.values()) for (const n of liste) if (!n.meins && n.zeit > z) z = n.zeit;
+  return z ? z - 10 * 60e3 : 0;
+}
+
+export async function verbindeUeberBruecke(b) {
+  b = b || (await ladeBruecke());
+  if (!brueckeEingerichtet(b)) throw new Error('Brücke nicht eingerichtet (Adresse und Passwort)');
+  await trenne();
+  kern.textPraefix = (b.name || '').trim();
+  const v = await verbindeBruecke(kern, b.adresse, b.passwort, {
+    nachholenSeit: letzteEmpfangen,
+    aufGetrennt: (absichtlich) => { if (verbindung && verbindung.art === 'bruecke') verbindung = null; if (!absichtlich) setTimeout(() => automatisch('nach Abbruch').catch(() => {}), 5000); },
+  });
+  verbindung = { ...v, art: 'bruecke' };
+  if (b.push) meldeBenachrichtigungen(b).catch((e) => kern.log('Benachrichtigungen: ' + e.message));
+}
+
+/** Beim Start und beim Zurückkehren: Funkgerät per Bluetooth, sonst Brücke. Läuft nie doppelt. */
+export function automatisch(anlass) {
+  if (laeuft) return laeuft;
+  laeuft = (async () => {
+    try {
+      if (verbindung) return;
+      const id = await AsyncStorage.getItem(LETZTES_GERAET);
+      const b = await ladeBruecke();
+      if (id && (await warteAufBluetooth((t) => kern.log(t), 4000))) {
+        try { await verbindeFunkgeraet(id); return; } catch (e) { kern.log('Funkgerät nicht erreichbar (' + anlass + '): ' + e.message); kern.setzeZustand('getrennt'); }
+      }
+      if (brueckeEingerichtet(b)) {
+        try { await verbindeUeberBruecke(b); } catch (e) { kern.log('Brücke nicht erreichbar (' + anlass + '): ' + e.message); }
+      }
+    } finally { laeuft = null; }
+  })();
+  return laeuft;
+}
+
+// ---- Benachrichtigungen: die Brücke meldet neue Nachrichten per Push, auch wenn die App zu ist ------------------------
+Notifications.setNotificationHandler({
+  // In der offenen App erscheinen Nachrichten ohnehin im Chat
+  handleNotification: async () => ({ shouldShowBanner: false, shouldShowList: false, shouldPlaySound: false, shouldSetBadge: false }),
+});
+
+export async function meldeBenachrichtigungen(b) {
+  if (Platform.OS !== 'ios') return null;
+  b = b || (await ladeBruecke());
+  if (!brueckeEingerichtet(b)) throw new Error('Brücke nicht eingerichtet');
+  let erlaubt = await Notifications.getPermissionsAsync();
+  if (!erlaubt.granted && erlaubt.canAskAgain !== false) erlaubt = await Notifications.requestPermissionsAsync();
+  if (!erlaubt.granted) { kern.log('Benachrichtigungen nicht erlaubt'); return { erlaubt: false }; }
+  const t = await Notifications.getDevicePushTokenAsync();
+  const r = await meldePush(b.adresse, b.passwort, { token: t.data, name: b.name || 'iPhone', stumm: b.oeffentlichMelden ? [] : ['k:0'], aus: !b.push });
+  kern.log('Benachrichtigungen ' + (b.push ? 'angemeldet' : 'abgemeldet'), { geraete: r.geraete, push: r.push });
+  return { erlaubt: true, ...r };
+}
+
+export async function protokollAnBruecke(text, version) {
+  const b = await ladeBruecke();
+  if (!brueckeEingerichtet(b)) throw new Error('Brücke nicht eingerichtet');
+  return sendeProtokoll(b.adresse, b.passwort, b.name || 'iPhone', text, version);
+}
+
+/** Antippen einer Benachrichtigung: Schlüssel des Chats */
+export function chatAusBenachrichtigung(antwort) {
+  const d = (antwort && antwort.notification && antwort.notification.request.content.data) || {};
+  return d.schluessel || (d.body && d.body.schluessel) || null;
+}

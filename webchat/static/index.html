@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Meshpresso</title>
+<link rel="stylesheet" href="stil.css">
+</head>
+<body>
+<div class="app" id="app">
+  <aside id="seite">
+    <div class="kopf"><h1>Meshpresso</h1><span id="punkt" class="punkt" title="Funkgerät"></span></div>
+    <div class="reiter"><button data-r="chats" class="an">Chats</button><button data-r="knoten">Knoten</button><button data-r="geraet">Funkgerät</button></div>
+    <div id="banner" class="banner versteckt"></div>
+    <div class="suche-wrap versteckt" id="suche-wrap"><input id="suche" placeholder="Knoten suchen" autocomplete="off"></div>
+    <ul class="liste" id="liste"></ul>
+    <div id="geraet" class="geraet versteckt"></div>
+  </aside>
+  <main id="haupt">
+    <div class="leer-haupt" id="leer-haupt"><div><h2>Meshpresso</h2><p class="sub">Chat über Meshtastic. Wähle links einen Kanal oder Knoten.</p></div></div>
+    <section class="chat versteckt" id="chat">
+      <div class="kopf chat-kopf"><button class="zurueck" id="zurueck" aria-label="Zurück">‹</button>
+        <div class="kopf-text"><div class="titel" id="chat-titel"></div><div class="sub" id="chat-sub"></div></div></div>
+      <div class="nachrichten" id="nachrichten"></div>
+      <div class="antwort versteckt" id="antwort"><div class="zitat-balken"></div><div class="zitat-inhalt"><b id="antwort-name"></b><span id="antwort-text"></span></div><button id="antwort-weg" aria-label="Antwort verwerfen">✕</button></div>
+      <div class="fehler versteckt" id="fehler"></div>
+      <div class="emoji versteckt" id="emoji">
+        <input id="emoji-suche" placeholder="Emoji suchen" autocomplete="off">
+        <div class="emoji-reiter" id="emoji-reiter"></div>
+        <div class="emoji-raster" id="emoji-raster"></div>
+      </div>
+      <form class="eingabe" id="form">
+        <button type="button" class="emoji-knopf" id="emoji-knopf" aria-label="Emojis">☺</button>
+        <div class="feld"><textarea id="text" rows="1" placeholder="Nachricht"></textarea><div class="zaehler" id="zaehler"></div></div>
+        <button class="senden" id="senden" aria-label="Senden">➤</button>
+      </form>
+    </section>
+  </main>
+</div>
+<div class="menue-grund versteckt" id="menue-grund"><div class="menue" id="menue"></div></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>

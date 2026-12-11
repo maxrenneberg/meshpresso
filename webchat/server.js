@@ -1,6 +1,6 @@
 // Meshpresso-Webchat: ein Funkgerät per USB oder WLAN (TCP 4403), derselbe Kern wie die App, dazu eine Weboberfläche.
 //   MESH_SERIELL=/dev/ttyACM0 node server.js        Funkgerät am USB (MESH_SERIELL=auto sucht selbst unter /dev/serial/by-id)
-//   MESH_TCP=192.168.1.60 node server.js            Funkgerät im WLAN (Heltec, Station G2 …)
+//   MESH_TCP=192.168.8.60 node server.js            Funkgerät im WLAN (Heltec, Station G2 …)
 // Weitere Variablen: PORT (8099), DATEN (./daten), WEBCHAT_PASSWORT (dann Anmeldung per Basic-Auth, Benutzer beliebig)
 // Brücke für die App (WebSocket /api/funk, Push, App-Protokolle): siehe bruecke.js
 import http from 'node:http';
@@ -127,7 +127,7 @@ const server = http.createServer(async (req, res) => {
   } catch (e) { antworte(res, 400, { fehler: e.message }); }
 });
 server.on('upgrade', bruecke.upgrade);
-server.listen(PORT, () => kern.log('Webchat läuft auf Port ' + PORT));
+server.listen(PORT, process.env.HOST || undefined, () => kern.log('Webchat läuft auf Port ' + PORT));
 const ende = async () => { await kern.sichereJetzt(); if (verbindung) await verbindung.schliesse(); process.exit(0); };
 process.on('SIGINT', ende); process.on('SIGTERM', ende);
 export { kern, knotenId };

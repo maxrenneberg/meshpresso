@@ -2,6 +2,9 @@
 // Webchat-Server auf localhost. Die App (Simulator) verbindet sich per Brücke mit http://localhost:8099.
 //
 //   node --no-warnings tools/store_demo.mjs          Passwort steht in daten-demo/passwort (zufällig, nur lokal)
+//
+// Als Prüf-Brücke für Apple auf dem Server (demo.meshpresso.app): DEMO_PORT, DEMO_HOST, DEMO_DATEN und
+// DEMO_PASSWORT_DATEI setzen. Antworten der erfundenen Personen kommen automatisch, damit Prüfer Empfang sehen.
 import net from 'node:net';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs'; import path from 'node:path'; import crypto from 'node:crypto';
@@ -16,20 +19,46 @@ const [ANNA, BEN, OPA, HUETTE] = Object.keys(LEUTE).map(Number);
 const rahmen = (msg) => { const b = toBinary(M.FromRadioSchema, msg); return Buffer.concat([Buffer.from([0x94, 0xc3, b.length >> 8, b.length & 255]), Buffer.from(b)]); };
 const fr = (c, v) => create(M.FromRadioSchema, { payloadVariant: { case: c, value: v } });
 let nid = 5000;
-const text = (von, an, kanal, t, minVorher, extra = {}) => fr('packet', create(M.MeshPacketSchema, {
+// DEMO_OHNE_EMOJI=1: für Screenshots aus einem Simulator, dessen Emoji-Schrift fehlt (Reaktionen fallen dann weg)
+const OHNE_EMOJI = !!process.env.DEMO_OHNE_EMOJI;
+const ohneEmoji = (t) => (OHNE_EMOJI ? t.replace(/\p{Extended_Pictographic}\uFE0F?/gu, '').trim() : t);
+const text = (von, an, kanal, t0, minVorher, extra = {}, t = ohneEmoji(t0)) => fr('packet', create(M.MeshPacketSchema, {
   from: von, to: an, channel: kanal, id: ++nid, rxTime: Math.floor(Date.now() / 1000 - minVorher * 60), rxSnr: 6.5, hopStart: 3, hopLimit: 2,
   payloadVariant: { case: 'decoded', value: create(M.DataSchema, { portnum: PN.TEXT_MESSAGE_APP, payload: new TextEncoder().encode(t), ...extra }) } }));
 
-const VERLAUF = () => [
-  text(OPA, 0xffffffff, 1, 'Strom ist im ganzen Dorf weg. Bei euch auch?', 52),
-  text(ANNA, 0xffffffff, 1, 'Ja, seit halb sieben. Handy hat auch kein Netz.', 49),
-  text(BEN, 0xffffffff, 1, 'Ich bin bei der Hütte, hier läuft alles über Funk 📻', 45),
-  text(OPA, 0xffffffff, 1, 'Habt ihr genug Wasser? Ich hab noch zwei Kanister.', 31),
-  text(ANNA, 0xffffffff, 1, 'Wir kommen um 17 Uhr vorbei und bringen Suppe mit 🍲', 12),
-  text(ANNA, ICH, 0, 'Bist du gut angekommen?', 20),
-  text(BEN, 0xffffffff, 0, 'Grüße vom Gipfel, 8 km bis zum Tal, Signal top 🏔️', 90),
-  text(HUETTE, 0xffffffff, 0, 'Hütte Seeblick: heute geöffnet bis 18 Uhr', 140),
-];
+const VERLAUF = () => {
+  const v = [
+    text(OPA, 0xffffffff, 1, 'Strom ist im ganzen Dorf weg. Bei euch auch?', 52),
+    text(ANNA, 0xffffffff, 1, 'Ja, seit halb sieben. Handy hat auch kein Netz.', 49),
+    text(BEN, 0xffffffff, 1, 'Ich bin bei der Hütte, hier läuft alles über Funk 📻', 45),
+    text(OPA, 0xffffffff, 1, 'Habt ihr genug Wasser? Ich hab noch zwei Kanister.', 31),
+  ];
+  const suppe = text(ANNA, 0xffffffff, 1, 'Wir kommen um 17 Uhr vorbei und bringen Suppe mit 🍲', 12);
+  const suppeId = suppe.payloadVariant.value.id;
+  v.push(suppe,
+    text(OPA, 0xffffffff, 1, '❤️', 10, { emoji: 1, replyId: suppeId }),
+    text(BEN, 0xffffffff, 1, '👍', 9, { emoji: 1, replyId: suppeId }),
+    text(OPA, 0xffffffff, 1, 'Wunderbar, ich mache schon mal Feuer im Ofen 🔥', 8, { replyId: suppeId }),
+    text(BEN, ICH, 0, 'Bin oben angekommen, 8 km bis zum Tal. Signal ist top!', 95),
+    text(BEN, ICH, 0, 'Morgen um 9 an der Hütte?', 94),
+    text(ANNA, ICH, 0, 'Bist du gut angekommen?', 20),
+    text(OPA, ICH, 0, 'Danke fürs Nachschauen, hier ist alles in Ordnung.', 60),
+    text(HUETTE, 0xffffffff, 0, 'Heute geöffnet bis 18 Uhr, Kaffee und Kuchen ☕', 140),
+    text(BEN, 0xffffffff, 0, 'Grüße vom Gipfel 🏔️', 90),
+  );
+  return OHNE_EMOJI ? v.filter((x) => !x.payloadVariant.value.payloadVariant.value.emoji) : v;
+};
+
+// Erfundene Gegenstelle antwortet: Direktnachricht vom Empfänger, im Kanal von Anna
+const ANTWORTEN = ['Angekommen 👍', 'Danke, hab ich gelesen.', 'Alles klar, bis gleich!', 'Hier ist alles ruhig 🙂'];
+let antwortNr = 0;
+function antworte(sock, p) {
+  if (p.payloadVariant.case !== 'decoded' || p.payloadVariant.value.portnum !== PN.TEXT_MESSAGE_APP) return;
+  const von = p.to === 0xffffffff || !LEUTE[p.to] ? ANNA : p.to;
+  const an = p.to === 0xffffffff ? 0xffffffff : ICH;
+  const t = ANTWORTEN[antwortNr++ % ANTWORTEN.length];
+  setTimeout(() => { if (!sock.destroyed) sock.write(rahmen(text(von, an, p.channel, t, 0))); }, 4000);
+}
 
 const funk = net.createServer((sock) => {
   let puf = Buffer.alloc(0);
@@ -48,6 +77,7 @@ const funk = net.createServer((sock) => {
         sock.write(rahmen(fr('configCompleteId', tr.payloadVariant.value)));
       } else if (tr.payloadVariant.case === 'packet') {
         const p = tr.payloadVariant.value;
+        antworte(sock, p);
         sock.write(rahmen(fr('packet', create(M.MeshPacketSchema, { from: p.to === 0xffffffff ? ICH : p.to, to: ICH, payloadVariant: { case: 'decoded', value: create(M.DataSchema, { portnum: PN.ROUTING_APP, requestId: p.id, payload: toBinary(M.RoutingSchema, create(M.RoutingSchema, { variant: { case: 'errorReason', value: 0 } })) }) } }))));
       }
     }
@@ -57,8 +87,14 @@ const funk = net.createServer((sock) => {
 });
 await new Promise((r) => funk.listen(0, '127.0.0.1', r));
 
-const daten = path.join(HIER, '..', 'webchat', 'daten-demo'); fs.rmSync(daten, { recursive: true, force: true }); fs.mkdirSync(daten, { recursive: true });
-const pw = crypto.randomBytes(6).toString('hex'); fs.writeFileSync(path.join(daten, 'passwort'), pw, { mode: 0o600 });
-const srv = spawn(process.execPath, ['server.js'], { cwd: path.join(HIER, '..', 'webchat'), env: { ...process.env, MESH_TCP: '127.0.0.1:' + funk.address().port, PORT: '8099', DATEN: daten, WEBCHAT_PASSWORT: pw }, stdio: 'inherit' });
-console.log('Vorführ-Brücke: http://localhost:8099 · Passwort in webchat/daten-demo/passwort');
-process.on('SIGINT', () => { srv.kill(); process.exit(0); });
+const daten = process.env.DEMO_DATEN || path.join(HIER, '..', 'webchat', 'daten-demo');
+fs.rmSync(daten, { recursive: true, force: true }); fs.mkdirSync(daten, { recursive: true });
+let pw;
+if (process.env.DEMO_PASSWORT_DATEI) pw = fs.readFileSync(process.env.DEMO_PASSWORT_DATEI, 'utf8').trim();
+else { pw = crypto.randomBytes(6).toString('hex'); fs.writeFileSync(path.join(daten, 'passwort'), pw, { mode: 0o600 }); }
+const port = process.env.DEMO_PORT || '8099';
+const srv = spawn(process.execPath, ['server.js'], { cwd: path.join(HIER, '..', 'webchat'), env: { ...process.env, MESH_TCP: '127.0.0.1:' + funk.address().port, PORT: port, HOST: process.env.DEMO_HOST || '', DATEN: daten, WEBCHAT_PASSWORT: pw }, stdio: 'inherit' });
+srv.on('exit', (c) => process.exit(c ?? 1));
+console.log('Vorführ-Brücke auf Port ' + port);
+const ende = () => { srv.kill(); process.exit(0); };
+process.on('SIGINT', ende); process.on('SIGTERM', ende);

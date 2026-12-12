@@ -1,6 +1,6 @@
 // Meshpresso – Chat über Meshtastic. Drei Reiter: Chats, Knoten, Funkgerät. Ein Chat öffnet sich darüber.
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { View, Text, TextInput, TouchableOpacity, FlatList, ScrollView, StyleSheet, ActivityIndicator, AppState, Share, Switch, KeyboardAvoidingView, Platform } from 'react-native';
+import { View, Text, TextInput, TouchableOpacity, FlatList, ScrollView, StyleSheet, ActivityIndicator, AppState, Share, Switch, KeyboardAvoidingView, Platform, Alert } from 'react-native';
 import * as Notifications from 'expo-notifications';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
@@ -69,7 +69,7 @@ function Haupt() {
       <StatusBar style={T.dunkel ? 'light' : 'dark'} />
       <VerbindungsLeiste onTipp={() => setReiter('geraet')} />
       <View style={{ flex: 1 }}>
-        {!bereit ? <ActivityIndicator style={{ marginTop: 40 }} /> : reiter === 'chats' ? <ChatListe oeffne={setOffen} /> : reiter === 'knoten' ? <KnotenListe oeffne={oeffneDirekt} /> : <Geraet />}
+        {!bereit ? <ActivityIndicator style={{ marginTop: 40 }} /> : reiter === 'chats' ? <ChatListe oeffne={setOffen} zuKnoten={() => setReiter('knoten')} /> : reiter === 'knoten' ? <KnotenListe oeffne={oeffneDirekt} /> : <Geraet />}
       </View>
       <View style={[s.tabLeiste, { paddingBottom: Math.max(6, insets.bottom) }]}>
         <Tab name="chatbubbles" text="Chats" aktiv={reiter === 'chats'} zahl={ungelesen} onPress={() => setReiter('chats')} />
@@ -115,13 +115,154 @@ function Avatar({ name, kanal, oeffentlich }) {
   return <View style={[s.avatar, { backgroundColor: avatarFarbe(name) }]}><Text style={s.avatarText}>{initiale(name)}</Text></View>;
 }
 
-function ChatListe({ oeffne }) {
+/** Dauerhafte Funkanzeige: direkte Nachbarn der letzten 15 Minuten, bestes Signal, Kanalauslastung.
+ *  LoRa hat keinen Dauerträger: gemessen wird nur, wenn ein anderes Gerät sendet. */
+function FunkZeile({ onTipp }) {
+  const T = useThema(); const s = useStile(stilBauer);
+  useKern(['knoten', 'funk', 'zustand', 'nachricht']);
+  const [, tick] = useState(0);
+  useEffect(() => { const t = setInterval(() => tick((x) => x + 1), 30000); return () => clearInterval(t); }, []);
+  if (kern.zustand !== 'bereit') return null;
+  const l = kern.funkLage();
+  const farbe = { gut: T.gruen, mittel: T.gelb, schwach: T.rot, still: T.grau }[l.stufe];
+  const balken = { gut: 3, mittel: 2, schwach: 1, still: 0 }[l.stufe];
+  const oben = l.direkt
+    ? l.direkt + (l.direkt === 1 ? ' Gerät' : ' Geräte') + ' direkt · bestes Signal ' + l.bester.snr.toFixed(1).replace('.', ',') + ' dB' + (l.bester.rssi ? ', ' + l.bester.rssi + ' dBm' : '')
+    : 'Kein Gerät direkt gehört (15 Min.)';
+  const unten = [
+    aktuelleArt() === 'bruecke' ? 'am Funkgerät zu Hause' : null,
+    l.zuletzt ? 'zuletzt gehört ' + listenZeit(l.zuletzt) : 'noch nichts gehört',
+    l.auslastung !== undefined ? 'Kanal ' + Math.round(l.auslastung) + ' % belegt' : null,
+    l.profil,
+  ].filter(Boolean).join(' · ');
+  return (
+    <TouchableOpacity style={s.funk} onPress={onTipp} accessibilityRole="button" accessibilityLabel={'Funklage: ' + oben + '. ' + unten} testID="funkzeile">
+      <View style={s.balken}>{[1, 2, 3].map((i) => <View key={i} style={[s.balkenStrich, { height: 5 + i * 4, backgroundColor: i <= balken ? farbe : T.rand }]} />)}</View>
+      <View style={{ flex: 1 }}>
+        <Text style={s.funkText} numberOfLines={1}>{oben}</Text>
+        <Text style={s.funkSub} numberOfLines={1}>{unten}</Text>
+      </View>
+      <Ionicons name="chevron-forward" size={16} color={T.sub} />
+    </TouchableOpacity>
+  );
+}
+
+/** Fehlt auf dem Funkgerät ein Kanal mit dem Standardschlüssel, bietet die App an, ihn als Zusatzkanal anzulegen. */
+function OeffentlichKarte({ klein }) {
+  const T = useThema(); const s = useStile(stilBauer);
+  useKern(['kanaele', 'zustand']);
+  const [laeuft, setLaeuft] = useState(false);
+  const [text, setText] = useState('');
+  if (kern.zustand !== 'bereit' || kern.hatOeffentlich()) return text && !klein ? <Text style={[s.hinweis, { paddingHorizontal: 16 }]}>{text}</Text> : null;
+  const anlegen = () => Alert.alert('Öffentlichen Kanal hinzufügen?',
+    'Im öffentlichen Kanal lesen alle Meshtastic-Geräte in Reichweite mit. Deine bisherigen Kanäle bleiben, wie sie sind.' + (aktuelleArt() === 'bruecke' ? ' Der Kanal wird auf dem Funkgerät zu Hause angelegt.' : ''),
+    [{ text: 'Abbrechen', style: 'cancel' }, { text: 'Hinzufügen', onPress: async () => {
+      setLaeuft(true); setText('');
+      try { const i = await kern.oeffentlichHinzufuegen(); setText('Öffentlicher Kanal angelegt (Platz ' + i + ').'); }
+      catch (e) { setText(e.message); } finally { setLaeuft(false); }
+    } }]);
+  return (
+    <View style={[s.karte, { marginTop: klein ? 4 : 12, marginBottom: 8 }]}>
+      <Text style={s.karteText}>Kein öffentlicher Kanal</Text>
+      <Text style={s.karteSub}>Dein Funkgerät hat nur private Kanäle. Im öffentlichen Kanal erreichst du alle Meshtastic-Geräte in der Nähe.</Text>
+      <TouchableOpacity style={s.knopf} onPress={anlegen} disabled={laeuft} testID="oeffentlich">
+        {laeuft ? <ActivityIndicator color="#fff" /> : <Text style={s.knopfText}>Öffentlichen Kanal hinzufügen</Text>}</TouchableOpacity>
+      {text ? <Text style={[s.hinweis, { color: T.rot }]}>{text}</Text> : null}
+    </View>
+  );
+}
+
+const LISTE_URL = 'https://meshpresso.app/kanaele.json';
+const PROFIL_ANZEIGE = { LONG_FAST: 'LongFast', LONG_SLOW: 'LongSlow', VERY_LONG_SLOW: 'VLongSlow', MEDIUM_SLOW: 'MediumSlow', MEDIUM_FAST: 'MediumFast', SHORT_SLOW: 'ShortSlow', SHORT_FAST: 'ShortFast', LONG_MODERATE: 'LongMod', SHORT_TURBO: 'ShortTurbo', LONG_TURBO: 'LongTurbo' };
+const kmZwischen = (a, b) => { const r = Math.PI / 180; const x = (b.lon - a.lon) * r * Math.cos(((a.lat + b.lat) / 2) * r); const y = (b.lat - a.lat) * r; return Math.sqrt(x * x + y * y) * 6371; };
+const b64 = (t) => { const z = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'; const aus = []; let puf = 0, n = 0; for (const c of t.replace(/=+$/, '')) { const v = z.indexOf(c); if (v < 0) throw new Error('Schlüssel unlesbar'); puf = (puf << 6) | v; n += 6; if (n >= 8) { n -= 8; aus.push((puf >> n) & 255); } } return new Uint8Array(aus); };
+
+/** Kanäle in der Nähe: lädt die geprüfte Liste von meshpresso.app komplett und sortiert hier nach Entfernung.
+ *  Der Standort verlässt das Telefon nicht; er kommt aus der Position des eigenen Funkgeräts, falls es eine meldet. */
+function KanaeleNaehe() {
+  const T = useThema(); const s = useStile(stilBauer);
+  useKern(['kanaele', 'zustand', 'knoten', 'funk']);
+  const [liste, setListe] = useState(null);
+  const [laedt, setLaedt] = useState(false);
+  const [text, setText] = useState('');
+  const [arbeit, setArbeit] = useState('');
+  const laden = async () => {
+    setLaedt(true); setText('');
+    try {
+      const r = await fetch(LISTE_URL, { cache: 'no-store' });
+      if (!r.ok) throw new Error('Liste nicht erreichbar (' + r.status + ')');
+      setListe(await r.json());
+    } catch (e) { setText(e.message); } finally { setLaedt(false); }
+  };
+  const ich = kern.ich && kern.knoten.get(kern.ich.num);
+  const ort = ich && ich.pos && ich.pos.lat ? ich.pos : null;
+  const gruppen = (liste && liste.gruppen ? liste.gruppen : []).map((g) => ({ ...g, km: ort && g.lat ? kmZwischen(ort, g) : null }))
+    .sort((a, b) => (a.km ?? 1e9) - (b.km ?? 1e9));
+  const anlegen = async (g, k) => {
+    setArbeit(g.name + k.name); setText('');
+    try { const i = await kern.kanalHinzufuegen({ name: k.name, psk: b64(k.psk) }); setText('„' + (k.titel || k.name) + '“ angelegt (Platz ' + i + ').'); }
+    catch (e) { setText(e.message); } finally { setArbeit(''); }
+  };
+  const umstellen = (g) => Alert.alert('Funkprofil auf ' + PROFIL_ANZEIGE[g.profil] + ' umstellen?',
+    'Dein Funkgerät startet dabei neu. Danach hörst du Geräte, die ' + (kern.lora ? kern.lora.profil : 'das bisherige Profil') + ' nutzen, nicht mehr. Du kannst jederzeit zurückstellen.',
+    [{ text: 'Abbrechen', style: 'cancel' }, { text: 'Umstellen', onPress: () => {
+      try { kern.profilWechseln(g.profil); setText('Funkprofil wird umgestellt. Das Gerät startet neu, Meshpresso verbindet sich danach wieder.'); }
+      catch (e) { setText(e.message); }
+    } }]);
+  const verbunden = kern.zustand === 'bereit';
+  return (
+    <View>
+      <View style={[s.kopf, { marginTop: 12 }]}><Text style={[s.h1, { fontSize: 18 }]}>Kanäle in der Nähe</Text>
+        <Text style={s.sub}>Öffentlich bekannte Kanäle von Meshtastic-Gruppen. Meshpresso lädt die ganze Liste und sortiert sie auf dem Telefon; dein Standort wird nicht gesendet.</Text></View>
+      {!liste ? (
+        <View style={{ paddingHorizontal: 16 }}>
+          <TouchableOpacity style={s.knopf} onPress={laden} disabled={laedt} testID="naehe">
+            {laedt ? <ActivityIndicator color="#fff" /> : <Text style={s.knopfText}>Liste laden</Text>}</TouchableOpacity>
+        </View>) : (
+        <View>
+          {!ort ? <Text style={[s.hinweis, { paddingHorizontal: 16, marginTop: 0 }]}>Dein Funkgerät meldet keine Position, deshalb ohne Entfernung.</Text> : null}
+          {gruppen.length ? null : <Text style={[s.hinweis, { paddingHorizontal: 16 }]}>Die Liste ist leer.</Text>}
+          {gruppen.map((g) => {
+            const passt = !kern.lora || !kern.lora.preset || kern.lora.preset === g.profil;
+            return (
+              <View key={g.name} style={[s.karte, { marginBottom: 10 }]}>
+                <View style={s.zeileOben}><Text style={s.karteText}>{g.name}</Text>{g.km !== null ? <Text style={s.zeileZeit}>{g.km < 1 ? 'hier' : Math.round(g.km) + ' km'}</Text> : null}</View>
+                <Text style={s.karteSub}>{g.gebiet} · Funkprofil {PROFIL_ANZEIGE[g.profil] || g.profil}</Text>
+                {g.hinweis ? <Text style={s.karteSub}>{g.hinweis}</Text> : null}
+                {verbunden && !passt ? (
+                  <View style={{ marginTop: 8 }}>
+                    <Text style={[s.karteSub, { color: T.gelb }]}>Dein Gerät funkt {kern.lora.profil}. Diese Gruppe hörst du nur mit {PROFIL_ANZEIGE[g.profil]}.</Text>
+                    <TouchableOpacity style={[s.knopf, { marginTop: 8 }]} onPress={() => umstellen(g)}><Text style={s.knopfText}>Auf {PROFIL_ANZEIGE[g.profil]} umstellen</Text></TouchableOpacity>
+                  </View>) : null}
+                {(g.kanaele || []).map((k) => {
+                  let da = false; try { da = kern.hatKanal(k.name, b64(k.psk)); } catch (e) { /* unlesbar → nicht anbieten */ }
+                  return (
+                    <View key={k.name + k.psk} style={[s.zeileOben, { marginTop: 10 }]}>
+                      <View style={{ flex: 1, marginRight: 8 }}><Text style={s.schalterText}>{k.titel || k.name}</Text>{k.text ? <Text style={s.karteSub}>{k.text}</Text> : null}</View>
+                      {da ? <Text style={s.karteSub}>vorhanden</Text>
+                        : !verbunden ? <Text style={s.karteSub}>nicht verbunden</Text>
+                        : !passt ? <Text style={s.karteSub}>anderes Profil</Text>
+                        : <TouchableOpacity onPress={() => anlegen(g, k)} disabled={!!arbeit} style={s.kleinKnopf} accessibilityLabel={'Kanal ' + (k.titel || k.name) + ' hinzufügen'}>
+                            {arbeit === g.name + k.name ? <ActivityIndicator size="small" color="#fff" /> : <Text style={s.kleinKnopfText}>Hinzufügen</Text>}</TouchableOpacity>}
+                    </View>);
+                })}
+                {g.quelle ? <Text style={[s.karteSub, { marginTop: 10, fontSize: 11 }]}>Quelle: {g.quelle}{g.geprueft ? ' · geprüft ' + g.geprueft.split('-').reverse().join('.') : ''}</Text> : null}
+              </View>);
+          })}
+          <Text style={[s.hinweis, { paddingHorizontal: 16, marginTop: 0 }]}>Deine Gruppe fehlt? Schreib an hello@meshpresso.app. Stand der Liste: {liste.stand ? liste.stand.split('-').reverse().join('.') : 'unbekannt'}</Text>
+        </View>)}
+      {text ? <Text style={[s.hinweis, { paddingHorizontal: 16 }]}>{text}</Text> : null}
+    </View>
+  );
+}
+
+function ChatListe({ oeffne, zuKnoten }) {
   const s = useStile(stilBauer);
   useKern(['nachricht', 'status', 'gelesen', 'kanaele', 'knoten']);
   const liste = kern.chatListe();
   return (
     <FlatList data={liste} keyExtractor={(c) => c.schluessel}
-      ListHeaderComponent={<View style={s.kopf}><Text style={s.h1}>Meshpresso</Text></View>}
+      ListHeaderComponent={<View><View style={s.kopf}><Text style={s.h1}>Meshpresso</Text></View><FunkZeile onTipp={zuKnoten} /><OeffentlichKarte klein /></View>}
       ListEmptyComponent={<Text style={s.leer}>Noch keine Kanäle. Verbinde dein Funkgerät im Reiter „Funkgerät“.</Text>}
       renderItem={({ item: c }) => (
         <TouchableOpacity style={s.zeile} onPress={() => oeffne(c)} testID={'chat-' + c.schluessel}>
@@ -151,14 +292,16 @@ function KnotenListe({ oeffne }) {
   const direkt = alle.filter((k) => k.hops === 0).length;
   return (
     <FlatList data={liste} keyExtractor={(k) => String(k.num)} keyboardShouldPersistTaps="handled"
-      ListHeaderComponent={<View style={s.kopf}><Text style={s.h1}>Knoten</Text><Text style={s.sub}>{alle.length} bekannt · {direkt} direkt erreichbar</Text>
-        <TextInput style={s.suche} value={q} onChangeText={setQ} placeholder="Suchen" placeholderTextColor={T.grau} autoCorrect={false} clearButtonMode="while-editing" /></View>}
+      ListHeaderComponent={<View><View style={s.kopf}><Text style={s.h1}>Knoten</Text><Text style={s.sub}>{alle.length} bekannt · {direkt} direkt erreichbar</Text></View>
+        <FunkZeile />
+        <View style={{ paddingHorizontal: 16, paddingBottom: 8 }}><Text style={s.hinweis}>Funk misst nur, wenn ein anderes Gerät sendet. Grün ab 0 dB Rauschabstand, gelb bis −10 dB, darunter rot.</Text>
+        <TextInput style={s.suche} value={q} onChangeText={setQ} placeholder="Suchen" placeholderTextColor={T.grau} autoCorrect={false} clearButtonMode="while-editing" /></View></View>}
       renderItem={({ item: k }) => (
         <TouchableOpacity style={s.zeile} onPress={() => !k.nichtAnschreibbar && oeffne(k.num)} disabled={k.nichtAnschreibbar}>
           <Avatar name={k.lang || k.id} />
           <View style={{ flex: 1 }}>
             <View style={s.zeileOben}><Text style={s.zeileName} numberOfLines={1}>{k.lang || k.id}</Text>{k.zuletzt ? <Text style={s.zeileZeit}>{listenZeit(k.zuletzt)}</Text> : null}</View>
-            <Text style={s.zeileSub} numberOfLines={1}>{[k.kurz, k.hops === 0 ? 'direkt' : k.hops !== undefined ? k.hops + (k.hops === 1 ? ' Hop' : ' Hops') : null, k.snr ? 'Signal ' + k.snr + ' dB' : null, k.akku ? 'Akku ' + Math.min(100, k.akku) + ' %' : null, k.hw ? k.hw.replace(/_/g, ' ') : null, k.nichtAnschreibbar ? 'nimmt keine Nachrichten an' : null].filter(Boolean).join(' · ')}</Text>
+            <Text style={s.zeileSub} numberOfLines={1}>{[k.kurz, k.hops === 0 ? 'direkt' : k.hops !== undefined ? k.hops + (k.hops === 1 ? ' Hop' : ' Hops') : null, k.snr ? 'Signal ' + String(Math.round(k.snr * 10) / 10).replace('.', ',') + ' dB' + (k.rssi ? ', ' + k.rssi + ' dBm' : '') : null, k.akku ? 'Akku ' + Math.min(100, k.akku) + ' %' : null, k.hw ? k.hw.replace(/_/g, ' ') : null, k.nichtAnschreibbar ? 'nimmt keine Nachrichten an' : null].filter(Boolean).join(' · ')}</Text>
           </View>
         </TouchableOpacity>
       )} />
@@ -167,7 +310,7 @@ function KnotenListe({ oeffne }) {
 
 function Geraet() {
   const T = useThema(); const s = useStile(stilBauer);
-  useKern(['zustand', 'log', 'kanaele']);
+  useKern(['zustand', 'log', 'kanaele', 'funk']);
   const [suche, setSuche] = useState(false);
   const [treffer, setTreffer] = useState([]);
   const [gesehen, setGesehen] = useState(0);
@@ -201,8 +344,10 @@ function Geraet() {
           <Text style={s.karteText}>{kern.ich ? kern.ich.lang + ' (' + kern.ich.id + ')' : ''}</Text>
           {kern.geraet ? <Text style={s.karteSub}>{kern.geraet.hw.replace(/_/g, ' ')} · Firmware {kern.geraet.firmware}</Text> : null}
           <Text style={s.karteSub}>{kern.knoten.size} Knoten · Kanäle: {kern.kanaele.map((k) => k.name).join(', ')}</Text>
+          {kern.lora ? <Text style={s.karteSub}>Funkprofil {kern.lora.profil}</Text> : null}
           <TouchableOpacity style={[s.knopf, { backgroundColor: T.karte, borderWidth: 1, borderColor: T.rand }]} onPress={() => trenne()}><Text style={[s.knopfText, { color: T.text }]}>Trennen</Text></TouchableOpacity>
         </View>) : null}
+      <OeffentlichKarte />
       <View style={{ paddingHorizontal: 16 }}>
         <TouchableOpacity style={s.knopf} onPress={starte} disabled={suche} testID="suchen">
           {suche ? <ActivityIndicator color="#fff" /> : <Text style={s.knopfText}>Funkgerät suchen</Text>}</TouchableOpacity>
@@ -215,6 +360,7 @@ function Geraet() {
             <Ionicons name="chevron-forward" size={20} color={T.sub} /></TouchableOpacity>))}
         <Text style={s.hinweis}>Beim ersten Verbinden fragt das Telefon nach einer PIN. Sie steht auf dem Display des Funkgeräts.</Text>
       </View>
+      <KanaeleNaehe />
       <BrueckeKarte />
       <View style={[s.kopf, { marginTop: 12, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }]}>
         <Text style={[s.h1, { fontSize: 18 }]}>Protokoll</Text>
@@ -296,5 +442,9 @@ const stilBauer = (T) => ({
   knopf: { backgroundColor: T.akzent, borderRadius: 10, minHeight: 48, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 20, marginTop: 14 }, knopfText: { color: '#fff', fontSize: 16, fontWeight: '600' },
   hinweis: { color: T.sub, fontSize: 13, marginTop: 10, lineHeight: 18 },
   treffer: { flexDirection: 'row', alignItems: 'center', padding: 14, borderRadius: 12, backgroundColor: T.karte, marginTop: 10 },
+  kleinKnopf: { backgroundColor: T.akzent, borderRadius: 8, minHeight: 34, minWidth: 96, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 12 }, kleinKnopfText: { color: '#fff', fontSize: 14, fontWeight: '600' },
+  funk: { flexDirection: 'row', alignItems: 'center', marginHorizontal: 16, marginBottom: 8, paddingVertical: 9, paddingHorizontal: 12, borderRadius: 12, backgroundColor: T.karte },
+  funkText: { color: T.text, fontSize: 14, fontWeight: '600' }, funkSub: { color: T.sub, fontSize: 12, marginTop: 2 },
+  balken: { flexDirection: 'row', alignItems: 'flex-end', height: 18, marginRight: 12 }, balkenStrich: { width: 5, borderRadius: 1.5, marginRight: 2 },
   log: { color: T.sub, fontSize: 11, fontFamily: 'Menlo', paddingHorizontal: 16, lineHeight: 15 },
 });

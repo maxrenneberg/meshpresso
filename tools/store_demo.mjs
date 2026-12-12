@@ -60,6 +60,32 @@ function antworte(sock, p) {
   setTimeout(() => { if (!sock.destroyed) sock.write(rahmen(text(von, an, p.channel, t, 0))); }, 4000);
 }
 
+// Funklage: zwei direkt gehörte Nachbarn (Ben stark, Hütte schwach) und die eigene Kanalauslastung
+const direkt = (von, snr, rssi) => fr('packet', create(M.MeshPacketSchema, { from: von, to: 0xffffffff, id: ++nid, rxSnr: snr, rxRssi: rssi, hopStart: 3, hopLimit: 3,
+  payloadVariant: { case: 'decoded', value: create(M.DataSchema, { portnum: PN.POSITION_APP }) } }));
+const auslastung = () => fr('packet', create(M.MeshPacketSchema, { from: ICH, to: ICH, id: ++nid, payloadVariant: { case: 'decoded', value: create(M.DataSchema, { portnum: PN.TELEMETRY_APP,
+  payload: toBinary(M.TelemetrySchema, create(M.TelemetrySchema, { time: Math.floor(Date.now() / 1000), variant: { case: 'localStats', value: { channelUtilization: 8.4 + Math.random() * 3, airUtilTx: 0.6, numOnlineNodes: 5, numTotalNodes: 5 } } })) }) } }));
+// Kanäle und Funkprofil des nachgebauten Geräts (DEMO_OHNE_OEFFENTLICH=1: nur private Kanäle, zum Testen von „Öffentlichen Kanal hinzufügen“)
+const KANAELE = new Map();
+if (!process.env.DEMO_OHNE_OEFFENTLICH) KANAELE.set(0, create(C.ChannelSchema, { index: 0, role: C.Channel_Role.PRIMARY, settings: create(C.ChannelSettingsSchema, { psk: new Uint8Array([1]) }) }));
+else KANAELE.set(0, create(C.ChannelSchema, { index: 0, role: C.Channel_Role.PRIMARY, settings: create(C.ChannelSettingsSchema, { name: 'Zuhause', psk: new Uint8Array(32).fill(5) }) }));
+KANAELE.set(1, create(C.ChannelSchema, { index: 1, role: C.Channel_Role.SECONDARY, settings: create(C.ChannelSettingsSchema, { name: 'Familie', psk: new Uint8Array(32).fill(7) }) }));
+let profil = M.ModemPreset.LONG_FAST;
+const loraRahmen = () => fr('config', toBinary(M.ConfigSchema, create(M.ConfigSchema, { variant: { case: 'lora', value: create(M.LoRaConfigSchema, { usePreset: true, modemPreset: profil, region: 3 }) } })));
+const adminAntwort = (variant) => fr('packet', create(M.MeshPacketSchema, { from: ICH, to: ICH, id: ++nid, payloadVariant: { case: 'decoded', value: create(M.DataSchema, { portnum: PN.ADMIN_APP,
+  payload: toBinary(M.AdminMessageSchema, create(M.AdminMessageSchema, { variant })) }) } }));
+function verwalte(sock, d) {
+  const a = fromBinary(M.AdminMessageSchema, d.payload); const v = a.variant;
+  if (v.case === 'setChannel') KANAELE.set(v.value.index, v.value);
+  else if (v.case === 'getChannelRequest') {
+    const i = v.value - 1;
+    sock.write(rahmen(adminAntwort({ case: 'getChannelResponse', value: KANAELE.get(i) || create(C.ChannelSchema, { index: i, role: C.Channel_Role.DISABLED }) })));
+  } else if (v.case === 'setConfig' && v.value.variant.case === 'lora') {
+    profil = fromBinary(M.LoRaConfigSchema, v.value.variant.value).modemPreset;
+    setTimeout(() => { if (!sock.destroyed) sock.write(rahmen(loraRahmen())); }, 800); // echtes Gerät startet neu; hier nur neue Einstellung melden
+  }
+}
+
 const funk = net.createServer((sock) => {
   let puf = Buffer.alloc(0);
   sock.on('data', (d) => {
@@ -71,12 +97,13 @@ const funk = net.createServer((sock) => {
         sock.write(rahmen(fr('myInfo', create(M.MyNodeInfoSchema, { myNodeNum: ICH }))));
         sock.write(rahmen(fr('nodeInfo', create(M.NodeInfoSchema, { num: ICH, user: create(M.UserSchema, { longName: 'Max', shortName: 'MAX' }) }))));
         for (const [n, [lang, kurz]] of Object.entries(LEUTE))
-          sock.write(rahmen(fr('nodeInfo', create(M.NodeInfoSchema, { num: Number(n), snr: 7, lastHeard: Math.floor(Date.now() / 1000) - 300, user: create(M.UserSchema, { longName: lang, shortName: kurz }) }))));
-        sock.write(rahmen(fr('channel', create(C.ChannelSchema, { index: 0, role: C.Channel_Role.PRIMARY, settings: create(C.ChannelSettingsSchema, { psk: new Uint8Array([1]) }) }))));
-        sock.write(rahmen(fr('channel', create(C.ChannelSchema, { index: 1, role: C.Channel_Role.SECONDARY, settings: create(C.ChannelSettingsSchema, { name: 'Familie', psk: new Uint8Array(32).fill(7) }) }))));
+          sock.write(rahmen(fr('nodeInfo', create(M.NodeInfoSchema, { num: Number(n), snr: Number(n) === BEN ? 6.5 : Number(n) === HUETTE ? -4.25 : 2, hopsAway: Number(n) === OPA ? 1 : 0, lastHeard: Math.floor(Date.now() / 1000) - 300, user: create(M.UserSchema, { longName: lang, shortName: kurz }) }))));
+        for (const k of [...KANAELE.values()].sort((a, b) => a.index - b.index)) sock.write(rahmen(fr('channel', k)));
+        sock.write(rahmen(loraRahmen()));
         sock.write(rahmen(fr('configCompleteId', tr.payloadVariant.value)));
       } else if (tr.payloadVariant.case === 'packet') {
         const p = tr.payloadVariant.value;
+        if (p.payloadVariant.case === 'decoded' && p.payloadVariant.value.portnum === PN.ADMIN_APP) verwalte(sock, p.payloadVariant.value);
         antworte(sock, p);
         sock.write(rahmen(fr('packet', create(M.MeshPacketSchema, { from: p.to === 0xffffffff ? ICH : p.to, to: ICH, payloadVariant: { case: 'decoded', value: create(M.DataSchema, { portnum: PN.ROUTING_APP, requestId: p.id, payload: toBinary(M.RoutingSchema, create(M.RoutingSchema, { variant: { case: 'errorReason', value: 0 } })) }) } }))));
       }
@@ -84,6 +111,9 @@ const funk = net.createServer((sock) => {
   });
   // Verlauf kommt kurz nach dem Verbinden des Servers in den Nachholpuffer
   setTimeout(() => { for (const v of VERLAUF()) sock.write(rahmen(v)); }, 1200);
+  // Funklage regelmäßig auffrischen, damit die Anzeige „direkt gehört“ nicht ausläuft
+  const lage = () => { if (sock.destroyed) return clearInterval(uhr); sock.write(rahmen(direkt(BEN, 6.5, -92))); sock.write(rahmen(direkt(HUETTE, -4.25, -114))); sock.write(rahmen(auslastung())); };
+  const uhr = setInterval(lage, 60 * 1000); setTimeout(lage, 1500);
 });
 await new Promise((r) => funk.listen(0, '127.0.0.1', r));
 

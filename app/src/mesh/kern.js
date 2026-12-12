@@ -3,7 +3,7 @@
 // Die Übertragung (Bluetooth, Seriell, TCP) liegt außerhalb und meldet sich über verbinde(transport) an:
 //   transport.sende(Uint8Array)  – ein ToRadio-Paket schicken
 //   kern.empfange(Uint8Array)    – vom Transport für jedes FromRadio-Paket aufgerufen
-import { create, toBinary, fromBinary, Mesh, Portnums, Channel } from './proto.js';
+import { create, toBinary, fromBinary, ersetzeFelder, Mesh, Portnums, Channel } from './proto.js';
 import { utf8, utf8Text, utf8Laenge } from './utf8.js';
 
 export const RUNDRUF = 0xffffffff;
@@ -11,7 +11,7 @@ export const TEXT_MAX_BYTES = 200; // wie die offiziellen Apps; das Funkpaket fa
 const PORT = Portnums.PortNum;
 const ROLLE = Channel.Channel_Role;
 
-/** Kennung wie in Meshtastic: !a1b2c3d4 */
+/** Kennung wie in Meshtastic: !adb52c09 */
 export const knotenId = (num) => '!' + (num >>> 0).toString(16).padStart(8, '0');
 export const chatSchluessel = (art, wert) => (art === 'kanal' ? 'k:' + wert : 'd:' + (wert >>> 0));
 const neuePaketId = () => (Math.floor(Math.random() * 0xfffffffe) + 1) >>> 0;
@@ -25,6 +25,19 @@ const GRUND = {
   NOT_AUTHORIZED: 'nicht berechtigt', PKI_FAILED: 'Verschlüsselung fehlgeschlagen', PKI_UNKNOWN_PUBKEY: 'Schlüssel des Empfängers unbekannt',
   RATE_LIMIT_EXCEEDED: 'zu viele Nachrichten, kurz warten',
 };
+
+/** Funkprofil wie es die Firmware anzeigt (DisplayFormatters) */
+const PROFILNAME = { LONG_FAST: 'LongFast', LONG_SLOW: 'LongSlow', VERY_LONG_SLOW: 'VLongSlow', MEDIUM_SLOW: 'MediumSlow', MEDIUM_FAST: 'MediumFast',
+  SHORT_SLOW: 'ShortSlow', SHORT_FAST: 'ShortFast', LONG_MODERATE: 'LongMod', SHORT_TURBO: 'ShortTurbo', LONG_TURBO: 'LongTurbo' };
+export const FUNK_FENSTER_MS = 15 * 60 * 1000; // „direkt gehört“ zählt 15 Minuten
+/** Ampel aus dem Rauschabstand (SNR) des besten direkten Nachbarn. LoRa empfängt noch deutlich unter 0 dB;
+ *  die Grenzen sind Erfahrungswerte, keine Norm. */
+export function signalStufe(snr) {
+  if (snr === null || snr === undefined) return 'still';
+  if (snr >= 0) return 'gut';
+  if (snr >= -10) return 'mittel';
+  return 'schwach';
+}
 
 export class MeshKern {
   /** speicher: { lade(name) → Promise<any>, sichere(name, wert) → Promise } (AsyncStorage in der App, Datei im Webchat) */
@@ -45,6 +58,9 @@ export class MeshKern {
     this.sicherTimer = null;
     this.warteschlange = null; // { frei, max }
     this.zaehler = { empfangen: 0, gesendet: 0, text: 0, fehler: 0 };
+    this.funk = {};               // eigene Telemetrie: { auslastung, sendeanteil, online, zeit }
+    this.lora = null;             // { profil, region, kanalNr }
+    this.adminWartet = new Map(); // Kanal-Index → { ok, timer }
   }
 
   // ---- Ereignisse ------------------------------------------------------------------------------------------------
@@ -134,7 +150,20 @@ export class MeshKern {
         break;
       case 'nodeInfo': this.nimmKnoten(v.value); break;
       case 'channel': this.nimmKanal(v.value); break;
-      case 'config': case 'moduleConfig': break; // für den Chat nicht nötig
+      case 'config': {
+        try {
+          const c = fromBinary(Mesh.ConfigSchema, v.value);
+          if (c.variant.case === 'lora') {
+            const l = c.variant.value;
+            this.loraRoh = fromBinary(Mesh.ConfigRohSchema, v.value).variant.value; // für Profilwechsel ohne Feldverlust
+            this.lora = { preset: l.usePreset ? Mesh.ModemPreset[l.modemPreset] : null, profil: l.usePreset ? (PROFILNAME[Mesh.ModemPreset[l.modemPreset]] || String(l.modemPreset)) : 'eigene Einstellung', region: l.region, kanalNr: l.channelNum };
+            this.log('Funkprofil', this.lora);
+            if (this.zustand === 'bereit') this.melde('funk', this.funk);
+          }
+        } catch (e) { this.log('Einstellungen nicht lesbar: ' + e.message); }
+        break;
+      }
+      case 'moduleConfig': break; // für den Chat nicht nötig
       case 'configCompleteId':
         if (v.value === this.konfigId) {
           this.log('Konfiguration vollständig', { knoten: this.knoten.size, kanaele: this.kanaele.length });
@@ -169,6 +198,8 @@ export class MeshKern {
     if (ni.lastHeard) k.zuletzt = ni.lastHeard * 1000;
     if (ni.hopsAway !== undefined) k.hops = ni.hopsAway;
     if (ni.viaMqtt) k.mqtt = true;
+    // Beim Verbinden liefert das Gerät je Nachbar das letzte Signal: direkt (0 Hops) und nicht über MQTT → zählt für die Funklage
+    if (ni.hopsAway === 0 && ni.snr && ni.lastHeard && !ni.viaMqtt && (!k.direkt || k.direkt.zeit < ni.lastHeard * 1000)) k.direkt = { zeit: ni.lastHeard * 1000, snr: ni.snr, rssi: k.rssi };
     if (ni.isFavorite) k.favorit = true;
     if (ni.deviceMetrics) { k.akku = ni.deviceMetrics.batteryLevel; k.spannung = ni.deviceMetrics.voltage; }
     if (ni.position && ni.position.latitudeI) k.pos = { lat: ni.position.latitudeI / 1e7, lon: ni.position.longitudeI / 1e7, zeit: (ni.position.time || 0) * 1000 };
@@ -181,10 +212,11 @@ export class MeshKern {
     if (ch.role === ROLLE.DISABLED) { this.kanaele = this.kanaele.filter((x) => x.index !== ch.index); return; }
     const s = ch.settings || {};
     const eintrag = {
-      index: ch.index, name: s.name || (ch.index === 0 ? 'Öffentlich' : 'Kanal ' + ch.index),
+      index: ch.index, name: s.name || (ch.index === 0 || (s.psk && s.psk.length === 1 && s.psk[0] === 1) ? 'Öffentlich' : 'Kanal ' + ch.index),
       rolle: ch.role === ROLLE.PRIMARY ? 'primaer' : 'sekundaer',
       standardSchluessel: !!(s.psk && s.psk.length === 1 && s.psk[0] === 1),
       praezision: s.moduleSettings ? s.moduleSettings.positionPrecision : 0,
+      roh: { name: s.name || '', psk: s.psk ? Array.from(s.psk) : [] },
     };
     this.kanaele = this.kanaele.filter((x) => x.index !== ch.index).concat([eintrag]).sort((a, b) => a.index - b.index);
     if (this.zustand === 'bereit') this.melde('kanaele');
@@ -196,7 +228,11 @@ export class MeshKern {
     if (von && this.ich && von !== this.ich.num) {
       const k = this.knoten.get(von) || { num: von, id: knotenId(von) };
       k.zuletzt = jetzt(); if (p.rxSnr) k.snr = p.rxSnr;
+      if (p.rxRssi !== undefined && p.rxRssi !== 0) k.rssi = p.rxRssi;
       if (p.hopStart && p.hopLimit !== undefined) k.hops = Math.max(0, p.hopStart - p.hopLimit);
+      k.mqtt = !!p.viaMqtt;
+      // direkt gehört: ohne Weiterleitung und nicht übers Internet (MQTT) – nur dann sagt das Signal etwas über die Funkstrecke
+      if (!p.viaMqtt && p.hopStart && k.hops === 0 && p.rxSnr) k.direkt = { zeit: k.zuletzt, snr: p.rxSnr, rssi: k.rssi };
       this.knoten.set(von, k);
     }
     if (p.payloadVariant.case !== 'decoded') return; // fremder Kanal ohne Schlüssel
@@ -217,9 +253,107 @@ export class MeshKern {
         } catch (e) { this.log('Position nicht lesbar: ' + e.message); }
         break;
       }
-      case PORT.TELEMETRY_APP: break;
+      case PORT.TELEMETRY_APP: this.nimmTelemetrie(d, von); break;
+      case PORT.ADMIN_APP: this.nimmAdmin(d, von); break;
       default: break;
     }
+  }
+
+  nimmTelemetrie(d, von) {
+    let t; try { t = fromBinary(Mesh.TelemetrySchema, d.payload); } catch (e) { this.log('Telemetrie nicht lesbar: ' + e.message); return; }
+    const art = t.variant.case, w = t.variant.value;
+    if (this.ich && von === this.ich.num) {
+      if (art === 'localStats') this.funk = { ...this.funk, auslastung: w.channelUtilization, sendeanteil: w.airUtilTx, online: w.numOnlineNodes, zeit: jetzt() };
+      else if (art === 'deviceMetrics') this.funk = { ...this.funk, auslastung: w.channelUtilization, sendeanteil: w.airUtilTx, zeit: jetzt() };
+      else return;
+      this.melde('funk', this.funk);
+    } else if (art === 'deviceMetrics') {
+      const k = this.knoten.get(von); if (!k) return;
+      if (w.batteryLevel) k.akku = w.batteryLevel;
+      this.melde('knoten', k);
+    }
+  }
+
+  nimmAdmin(d, von) {
+    if (this.ich && von !== this.ich.num) return;
+    let a; try { a = fromBinary(Mesh.AdminMessageSchema, d.payload); } catch (e) { this.log('Verwaltungsantwort nicht lesbar: ' + e.message); return; }
+    if (a.variant.case !== 'getChannelResponse') return;
+    const ch = a.variant.value;
+    this.nimmKanal(ch);
+    this.melde('kanaele'); this.merkeSichern();
+    const w = this.adminWartet.get(ch.index);
+    if (w) { clearTimeout(w.timer); this.adminWartet.delete(ch.index); w.ok(ch); }
+  }
+
+  /** Funklage für die Anzeige oben: direkte Nachbarn der letzten 15 Minuten, bestes Signal, Kanalauslastung. */
+  funkLage(fenster = FUNK_FENSTER_MS) {
+    const grenze = jetzt() - fenster; const ich = this.ich ? this.ich.num : -1;
+    let direkt = 0, bester = null, zuletzt = 0;
+    for (const k of this.knoten.values()) {
+      if (k.num === ich) continue;
+      if (k.zuletzt && !k.mqtt && k.zuletzt > zuletzt) zuletzt = k.zuletzt;
+      if (!k.direkt || k.direkt.zeit < grenze) continue;
+      direkt++;
+      if (!bester || k.direkt.snr > bester.snr) bester = { ...k.direkt, num: k.num };
+    }
+    const auslastung = this.funk.zeit && this.funk.zeit > jetzt() - 30 * 60 * 1000 ? this.funk.auslastung : undefined;
+    return { direkt, bester, zuletzt: zuletzt || null, auslastung, stufe: signalStufe(bester ? bester.snr : null), profil: this.lora ? this.lora.profil : null };
+  }
+
+  /** Gibt es einen Kanal mit dem allgemein bekannten Standardschlüssel? */
+  hatOeffentlich() { return this.kanaele.some((k) => k.standardSchluessel); }
+
+  /** Gibt es diesen Kanal (Name und Schlüssel) schon auf dem Funkgerät? Leerer Name = Name des Funkprofils. */
+  hatKanal(name, psk) {
+    const gleich = (a, b) => a && b && a.length === b.length && a.every((x, i) => x === b[i]);
+    return this.kanaele.some((k) => (name ? k.roh && k.roh.name === name : k.roh ? !k.roh.name : k.standardSchluessel) && (k.roh ? gleich(k.roh.psk, psk) : psk.length === 1 && psk[0] === 1 && k.standardSchluessel));
+  }
+
+  verwaltung(variant) {
+    return create(Mesh.ToRadioSchema, { payloadVariant: { case: 'packet', value: create(Mesh.MeshPacketSchema, {
+      to: this.ich.num, id: neuePaketId(), wantAck: true,
+      payloadVariant: { case: 'decoded', value: create(Mesh.DataSchema, { portnum: PORT.ADMIN_APP, wantResponse: variant.case === 'getChannelRequest',
+        payload: toBinary(Mesh.AdminMessageSchema, create(Mesh.AdminMessageSchema, { variant })) }) } }) } });
+  }
+
+  /** Legt einen Kanal als Zusatzkanal auf dem ersten freien Platz an; vorhandene Kanäle bleiben.
+   *  Erfolg erst, wenn das Gerät den Kanal auf Nachfrage zurückmeldet. psk: Uint8Array (1 Byte = Standardschlüssel Nr. n). */
+  kanalHinzufuegen({ name = '', psk = new Uint8Array([1]) } = {}, { wartezeit = 10000 } = {}) {
+    if (!this.transport || this.zustand !== 'bereit' || !this.ich) return Promise.reject(new Error('Funkgerät nicht verbunden'));
+    if (this.hatKanal(name, psk)) return Promise.reject(new Error('Der Kanal ist schon da'));
+    if (utf8Laenge(name) > 11) return Promise.reject(new Error('Kanalname zu lang'));
+    const belegt = new Set(this.kanaele.map((k) => k.index));
+    let index = 1; while (belegt.has(index) && index < 8) index++;
+    if (index >= 8) return Promise.reject(new Error('Alle 8 Kanalplätze des Funkgeräts sind belegt'));
+    const kanal = create(Channel.ChannelSchema, { index, role: ROLLE.SECONDARY, settings: create(Channel.ChannelSettingsSchema, { name, psk }) });
+    return new Promise((ok, fehler) => {
+      const timer = setTimeout(() => { this.adminWartet.delete(index); fehler(new Error('Das Funkgerät hat den Kanal nicht bestätigt')); }, wartezeit);
+      this.adminWartet.set(index, { ok: (ch) => (ch.role === ROLLE.DISABLED ? fehler(new Error('Das Funkgerät hat den Kanal nicht übernommen')) : ok(index)), timer });
+      try {
+        this.sendeToRadio(this.verwaltung({ case: 'setChannel', value: kanal }));
+        this.log('Kanal anlegen', { index, name: name || '(Standard)' });
+        // get_channel_request zählt ab 1 (Index + 1)
+        setTimeout(() => { try { this.sendeToRadio(this.verwaltung({ case: 'getChannelRequest', value: index + 1 })); } catch (e) { /* Zeitüberschreitung meldet es */ } }, 1500);
+      } catch (e) { clearTimeout(timer); this.adminWartet.delete(index); fehler(e); }
+    });
+  }
+
+  /** Öffentlichen Kanal (Standardschlüssel, Name des Funkprofils) als Zusatzkanal anlegen. */
+  oeffentlichHinzufuegen(opt) {
+    if (this.hatOeffentlich()) return Promise.reject(new Error('Der öffentliche Kanal ist schon da'));
+    return this.kanalHinzufuegen({ name: '', psk: new Uint8Array([1]) }, opt);
+  }
+
+  /** Funkprofil (Modem-Preset) umstellen. Alle anderen LoRa-Einstellungen (Region, Sendeleistung …) bleiben unverändert.
+   *  Das Gerät startet danach neu; die Verbindung bricht kurz ab. */
+  profilWechseln(preset) {
+    if (!this.transport || this.zustand !== 'bereit' || !this.ich) throw new Error('Funkgerät nicht verbunden');
+    if (!this.loraRoh) throw new Error('Funkeinstellungen noch nicht gelesen');
+    const nr = Mesh.ModemPreset[preset]; if (nr === undefined || typeof nr !== 'number') throw new Error('Unbekanntes Funkprofil ' + preset);
+    const lora = ersetzeFelder(this.loraRoh, { 1: ['bool', true], 2: ['uint32', nr] });
+    this.sendeToRadio(this.verwaltung({ case: 'setConfig', value: create(Mesh.ConfigRohSchema, { variant: { case: 'lora', value: lora } }) }));
+    this.log('Funkprofil umstellen', { auf: preset });
+    return lora;
   }
 
   nimmText(p, d, von, an) {

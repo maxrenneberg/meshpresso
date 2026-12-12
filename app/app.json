@@ -8,8 +8,9 @@
     "userInterfaceStyle": "automatic",
     "ios": {
       "bundleIdentifier": "com.nautilus.maschenpost",
-      "buildNumber": "6",
+      "buildNumber": "8",
       "supportsTablet": false,
+      "appleTeamId": "WBS2V3J6V7",
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false,
         "NSBluetoothAlwaysUsageDescription": "Meshpresso verbindet sich per Bluetooth mit deinem Meshtastic-Funkgerät, um Nachrichten zu senden und zu empfangen."

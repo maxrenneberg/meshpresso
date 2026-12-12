@@ -59,5 +59,63 @@ pruefe(r.emoji === 1 && r.replyId === 4711, 'eigene Reaktion: emoji=1, replyId')
 // Länge
 let zuLang = false; try { kern.sendeText({ art: 'kanal', index: 0 }, '😀'.repeat(51)); } catch (e) { zuLang = /zu lang/.test(e.message); }
 pruefe(zuLang, '51 Emojis (204 Byte) werden abgelehnt');
+
+// Funklage: direkt gehörter Nachbar mit SNR und RSSI, über MQTT Gehörtes zählt nicht
+const DRITT = 0xbbbb0003, NETZ = 0xbbbb0004;
+const roh = (von, extra) => fr({ case: 'packet', value: create(Mesh.MeshPacketSchema, { from: von, to: RUNDRUF, id: Math.floor(Math.random() * 1e9), payloadVariant: { case: 'decoded', value: create(Mesh.DataSchema, { portnum: Portnums.PortNum.POSITION_APP }) }, ...extra }) });
+pruefe(kern.funkLage().direkt === 0, 'Funklage: bisher nur weitergeleitete Pakete → 0 direkt');
+kern.empfange(roh(DRITT, { hopStart: 3, hopLimit: 3, rxSnr: 4.25, rxRssi: -97 }));
+kern.empfange(roh(NETZ, { hopStart: 3, hopLimit: 3, rxSnr: 9, viaMqtt: true }));
+const lage = kern.funkLage();
+pruefe(lage.direkt === 1 && lage.bester.num === DRITT && lage.bester.rssi === -97 && lage.stufe === 'gut', 'Funklage: 1 direkt, bestes Signal 4,25 dB / −97 dBm, grün');
+pruefe(kern.funkLage(-1).direkt === 0, 'Funklage: außerhalb des Zeitfensters zählt nichts');
+// Kanalauslastung aus eigener Telemetrie (LocalStats)
+const tel = toBinary(Mesh.TelemetrySchema, create(Mesh.TelemetrySchema, { time: 1, variant: { case: 'localStats', value: { channelUtilization: 12.5, airUtilTx: 1.25, numOnlineNodes: 7, numTotalNodes: 9 } } }));
+kern.empfange(paket(ICH, RUNDRUF, 0, { portnum: Portnums.PortNum.TELEMETRY_APP, payload: tel }));
+pruefe(kern.funkLage().auslastung === 12.5 && kern.funk.online === 7, 'Kanalauslastung 12,5 % aus LocalStats');
+// Funkprofil aus Config.lora
+const lora = toBinary(Mesh.ConfigSchema, create(Mesh.ConfigSchema, { variant: { case: 'lora', value: create(Mesh.LoRaConfigSchema, { usePreset: true, modemPreset: Mesh.ModemPreset.MEDIUM_FAST, region: 3 }) } }));
+kern.empfange(fr({ case: 'config', value: lora }));
+pruefe(kern.lora.profil === 'MediumFast', 'Funkprofil MediumFast erkannt');
+
+// Öffentlichen Kanal anlegen: privater Hauptkanal, Kanal 1 belegt → Platz 2, Gerät bestätigt
+const Ch = (await import('../src/mesh/proto.js')).Channel;
+kern.empfange(fr({ case: 'channel', value: create(Ch.ChannelSchema, { index: 0, role: 1, settings: create(Ch.ChannelSettingsSchema, { name: 'Zuhause', psk: new Uint8Array(32).fill(3) }) }) }));
+kern.empfange(fr({ case: 'channel', value: create(Ch.ChannelSchema, { index: 1, role: 2, settings: create(Ch.ChannelSettingsSchema, { name: 'Familie', psk: new Uint8Array(32).fill(4) }) }) }));
+pruefe(!kern.hatOeffentlich(), 'ohne Standardschlüssel kein öffentlicher Kanal');
+const vorher = gesendet.length;
+const zusage = kern.oeffentlichHinzufuegen({ wartezeit: 4000 });
+const set = gesendet[vorher].payloadVariant.value;
+const am = fromBinary(Mesh.AdminMessageSchema, set.payloadVariant.value.payload);
+pruefe(set.to === ICH && set.payloadVariant.value.portnum === Portnums.PortNum.ADMIN_APP && am.variant.case === 'setChannel', 'Verwaltungsnachricht an das eigene Gerät: setChannel');
+pruefe(am.variant.value.index === 2 && am.variant.value.role === 2 && am.variant.value.settings.psk.length === 1 && am.variant.value.settings.psk[0] === 1 && !am.variant.value.settings.name, 'Platz 2, Zusatzkanal, Standardschlüssel, Name leer');
+await new Promise((r) => setTimeout(r, 1700));
+const frage = fromBinary(Mesh.AdminMessageSchema, gesendet[gesendet.length - 1].payloadVariant.value.payloadVariant.value.payload);
+pruefe(frage.variant.case === 'getChannelRequest' && frage.variant.value === 3, 'Nachfrage getChannelRequest 3 (Index + 1)');
+const antwort = toBinary(Mesh.AdminMessageSchema, create(Mesh.AdminMessageSchema, { variant: { case: 'getChannelResponse', value: am.variant.value } }));
+kern.empfange(paket(ICH, ICH, 0, { portnum: Portnums.PortNum.ADMIN_APP, payload: antwort }));
+pruefe((await zusage) === 2 && kern.hatOeffentlich() && kern.kanaele.find((k) => k.index === 2).name === 'Öffentlich', 'Gerät bestätigt → Kanal „Öffentlich“ auf Platz 2');
+let doppelt = false; try { await kern.oeffentlichHinzufuegen(); } catch (e) { doppelt = /schon da/.test(e.message); }
+pruefe(doppelt, 'zweites Anlegen wird abgelehnt');
+
+// Benannter Kanal (z. B. TEST aus einer Liste) auf den nächsten freien Platz
+const z2 = kern.kanalHinzufuegen({ name: 'TEST', psk: new Uint8Array([1]) }, { wartezeit: 4000 });
+const am2 = fromBinary(Mesh.AdminMessageSchema, gesendet[gesendet.length - 1].payloadVariant.value.payloadVariant.value.payload);
+pruefe(am2.variant.value.index === 3 && am2.variant.value.settings.name === 'TEST', 'Kanal TEST auf Platz 3');
+kern.empfange(paket(ICH, ICH, 0, { portnum: Portnums.PortNum.ADMIN_APP, payload: toBinary(Mesh.AdminMessageSchema, create(Mesh.AdminMessageSchema, { variant: { case: 'getChannelResponse', value: am2.variant.value } })) }));
+pruefe((await z2) === 3 && kern.hatKanal('TEST', new Uint8Array([1])) && !kern.hatKanal('SOS', new Uint8Array([1])), 'TEST bestätigt, SOS fehlt noch');
+// Funkprofil umstellen: nur Preset ändert sich, Region bleibt
+const neu = kern.profilWechseln('LONG_FAST');
+const cfg = fromBinary(Mesh.AdminMessageSchema, gesendet[gesendet.length - 1].payloadVariant.value.payloadVariant.value.payload);
+const lneu = fromBinary(Mesh.LoRaConfigSchema, cfg.variant.value.variant.value);
+pruefe(cfg.variant.case === 'setConfig' && lneu.modemPreset === 0 && lneu.usePreset && lneu.region === 3 && neu.length > 0, 'Profilwechsel: setConfig mit LongFast, Region bleibt');
+
+// Startwerte: NodeInfo mit 0 Hops, SNR und lastHeard zählt sofort als direkt gehört
+const VIERT = 0xbbbb0009;
+kern.empfange(fr({ case: 'nodeInfo', value: create(Mesh.NodeInfoSchema, { num: VIERT, snr: 11, hopsAway: 0, lastHeard: Math.floor(Date.now() / 1000) - 60 }) }));
+pruefe(kern.funkLage().bester.num === VIERT && kern.funkLage().direkt === 2, 'NodeInfo mit 0 Hops zählt als direkt gehört');
+kern.empfange(fr({ case: 'nodeInfo', value: create(Mesh.NodeInfoSchema, { num: 0xbbbb000a, snr: 12, hopsAway: 0, viaMqtt: true, lastHeard: Math.floor(Date.now() / 1000) - 60 }) }));
+pruefe(kern.funkLage().direkt === 2, 'NodeInfo über MQTT zählt nicht');
+
 console.log(fehler ? fehler + ' Fehler' : 'alles grün');
 process.exit(fehler ? 1 : 0);

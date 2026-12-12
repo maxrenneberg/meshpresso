@@ -13,6 +13,28 @@ export const STANDARD_BRUECKE = { adresse: '', passwort: '', name: '', push: tru
 
 let verbindung = null; // { trenne, art }
 let laeuft = null;
+let wiederTimer = null, wiederNr = 0;
+
+/** Nach einem ungewollten Abbruch (z. B. Funkgerät startet nach Profilwechsel neu) wiederholt neu verbinden:
+ *  nach 3, 5, 10, 20, 30, 60 s, dann jede Minute, höchstens 10 Versuche. */
+function spaeterNeu(anlass) {
+  if (wiederTimer || verbindung) return;
+  const warte = [3, 5, 10, 20, 30, 60][Math.min(wiederNr, 5)] * 1000;
+  if (wiederNr >= 10) { kern.log('Automatisches Neuverbinden aufgegeben'); return; }
+  wiederNr++;
+  kern.log('Neu verbinden in ' + warte / 1000 + ' s (' + wiederNr + '. Versuch)');
+  wiederTimer = setTimeout(async () => {
+    wiederTimer = null;
+    try { await automatisch(anlass); } catch (e) { /* steht im Protokoll */ }
+    if (verbindung) wiederNr = 0; else spaeterNeu(anlass);
+  }, warte);
+}
+
+/** Antippen von „Nicht verbunden“: sofort neu versuchen, Wiederholungszähler zurücksetzen. */
+export function jetztVerbinden() {
+  clearTimeout(wiederTimer); wiederTimer = null; wiederNr = 0;
+  return automatisch('Antippen');
+}
 export const aktuelleArt = () => (verbindung ? verbindung.art : null);
 
 export async function ladeBruecke() {
@@ -30,7 +52,10 @@ export async function trenne() {
 export async function verbindeFunkgeraet(id) {
   await trenne();
   kern.textPraefix = '';
-  const v = await verbindeBle(kern, id, { aufGetrennt: () => { if (verbindung && verbindung.art === 'bluetooth') verbindung = null; } });
+  const v = await verbindeBle(kern, id, { aufGetrennt: () => {
+    // verbindung ist noch gesetzt → nicht absichtlich getrennt (trenne() löscht sie vorher) → selbst neu verbinden
+    if (verbindung && verbindung.art === 'bluetooth') { verbindung = null; spaeterNeu('nach Abbruch'); }
+  } });
   verbindung = { ...v, art: 'bluetooth' };
   await AsyncStorage.setItem(LETZTES_GERAET, id);
 }
@@ -49,7 +74,7 @@ export async function verbindeUeberBruecke(b) {
   kern.textPraefix = (b.name || '').trim();
   const v = await verbindeBruecke(kern, b.adresse, b.passwort, {
     nachholenSeit: letzteEmpfangen,
-    aufGetrennt: (absichtlich) => { if (verbindung && verbindung.art === 'bruecke') verbindung = null; if (!absichtlich) setTimeout(() => automatisch('nach Abbruch').catch(() => {}), 5000); },
+    aufGetrennt: (absichtlich) => { if (verbindung && verbindung.art === 'bruecke') verbindung = null; if (!absichtlich) spaeterNeu('nach Abbruch'); },
   });
   verbindung = { ...v, art: 'bruecke' };
   if (b.push) meldeBenachrichtigungen(b).catch((e) => kern.log('Benachrichtigungen: ' + e.message));
@@ -63,13 +88,18 @@ export function automatisch(anlass) {
       if (verbindung) return;
       const id = await AsyncStorage.getItem(LETZTES_GERAET);
       const b = await ladeBruecke();
+      if (!id && !brueckeEingerichtet(b)) return;
+      kern.setzeZustand('verbinde'); // sofort sichtbar „Verbinde …“, auch während auf Bluetooth gewartet wird
       if (id && (await warteAufBluetooth((t) => kern.log(t), 4000))) {
         try { await verbindeFunkgeraet(id); return; } catch (e) { kern.log('Funkgerät nicht erreichbar (' + anlass + '): ' + e.message); kern.setzeZustand('getrennt'); }
       }
       if (brueckeEingerichtet(b)) {
         try { await verbindeUeberBruecke(b); } catch (e) { kern.log('Brücke nicht erreichbar (' + anlass + '): ' + e.message); }
       }
-    } finally { laeuft = null; }
+    } finally {
+      laeuft = null;
+      if (!verbindung && kern.zustand !== 'getrennt') kern.setzeZustand('getrennt');
+    }
   })();
   return laeuft;
 }

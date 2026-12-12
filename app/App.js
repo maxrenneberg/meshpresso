@@ -11,7 +11,7 @@ import { useStile, useThema, avatarFarbe, initiale } from './src/thema';
 import { kern, geladen, useKern } from './src/kernInstanz';
 import { chatSchluessel, knotenId } from './src/mesh/kern';
 import { warteAufBluetooth, sucheGeraete } from './src/mesh/ble';
-import { automatisch, verbindeFunkgeraet, verbindeUeberBruecke, trenne, aktuelleArt, ladeBruecke, sichereBruecke, brueckeEingerichtet, meldeBenachrichtigungen, protokollAnBruecke, chatAusBenachrichtigung } from './src/verbindung';
+import { automatisch, jetztVerbinden, verbindeFunkgeraet, verbindeUeberBruecke, trenne, aktuelleArt, ladeBruecke, sichereBruecke, brueckeEingerichtet, meldeBenachrichtigungen, protokollAnBruecke, chatAusBenachrichtigung } from './src/verbindung';
 import appJson from './app.json';
 
 const VERSION = appJson.expo.version + ' (' + appJson.expo.ios.buildNumber + ')';
@@ -67,7 +67,7 @@ function Haupt() {
   return (
     <View style={[s.wurzel, { paddingTop: insets.top }]}>
       <StatusBar style={T.dunkel ? 'light' : 'dark'} />
-      <VerbindungsLeiste onTipp={() => setReiter('geraet')} />
+      <VerbindungsLeiste onTipp={() => { if (kern.zustand === 'getrennt') jetztVerbinden().catch(() => {}); setReiter('geraet'); }} />
       <View style={{ flex: 1 }}>
         {!bereit ? <ActivityIndicator style={{ marginTop: 40 }} /> : reiter === 'chats' ? <ChatListe oeffne={setOffen} zuKnoten={() => setReiter('knoten')} /> : reiter === 'knoten' ? <KnotenListe oeffne={oeffneDirekt} /> : <Geraet />}
       </View>

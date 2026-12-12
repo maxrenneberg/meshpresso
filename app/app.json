@@ -8,7 +8,7 @@
     "userInterfaceStyle": "automatic",
     "ios": {
       "bundleIdentifier": "com.nautilus.maschenpost",
-      "buildNumber": "8",
+      "buildNumber": "9",
       "supportsTablet": false,
       "appleTeamId": "WBS2V3J6V7",
       "infoPlist": {

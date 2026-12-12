@@ -177,6 +177,39 @@ const PROFIL_ANZEIGE = { LONG_FAST: 'LongFast', LONG_SLOW: 'LongSlow', VERY_LONG
 const kmZwischen = (a, b) => { const r = Math.PI / 180; const x = (b.lon - a.lon) * r * Math.cos(((a.lat + b.lat) / 2) * r); const y = (b.lat - a.lat) * r; return Math.sqrt(x * x + y * y) * 6371; };
 const b64 = (t) => { const z = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'; const aus = []; let puf = 0, n = 0; for (const c of t.replace(/=+$/, '')) { const v = z.indexOf(c); if (v < 0) throw new Error('Schlüssel unlesbar'); puf = (puf << 6) | v; n += 6; if (n >= 8) { n -= 8; aus.push((puf >> n) & 255); } } return new Uint8Array(aus); };
 
+/** Funkprofil umstellen, nach Rückfrage. Zurück geht jederzeit über die Auswahl auf der Karte „Funkgerät“. */
+function profilFrage(preset, melde) {
+  Alert.alert('Funkprofil auf ' + PROFIL_ANZEIGE[preset] + ' umstellen?',
+    'Dein Funkgerät startet dabei neu. Danach hörst du nur noch Geräte mit ' + PROFIL_ANZEIGE[preset] + ', nicht mehr die mit ' + (kern.lora ? kern.lora.profil : 'dem bisherigen Profil') + '. Zurückstellen kannst du jederzeit im Reiter „Funkgerät“.',
+    [{ text: 'Abbrechen', style: 'cancel' }, { text: 'Umstellen', onPress: () => {
+      try { kern.profilWechseln(preset); melde('Funkprofil wird auf ' + PROFIL_ANZEIGE[preset] + ' umgestellt. Das Gerät startet neu, Meshpresso verbindet sich danach wieder.'); }
+      catch (e) { melde(e.message); }
+    } }]);
+}
+
+/** Auswahl der zwei verbreiteten Funkprofile; ein anderes eingestelltes Profil wird angezeigt, aber nicht angeboten. */
+function ProfilWahl() {
+  const T = useThema(); const s = useStile(stilBauer);
+  useKern(['funk', 'zustand']);
+  const [text, setText] = useState('');
+  if (!kern.lora) return null;
+  const aktiv = kern.lora.preset;
+  return (
+    <View style={{ marginTop: 10 }}>
+      <Text style={s.karteSub}>Funkprofil{aktiv === 'LONG_FAST' || aktiv === 'MEDIUM_FAST' ? '' : ': ' + kern.lora.profil}</Text>
+      <View style={s.wahl}>
+        {['LONG_FAST', 'MEDIUM_FAST'].map((p) => (
+          <TouchableOpacity key={p} style={[s.wahlFeld, aktiv === p && { backgroundColor: T.akzent }]} disabled={aktiv === p}
+            onPress={() => profilFrage(p, setText)} accessibilityRole="button" accessibilityState={{ selected: aktiv === p }} testID={'profil-' + p}>
+            <Text style={[s.wahlText, aktiv === p && { color: '#fff', fontWeight: '600' }]}>{PROFIL_ANZEIGE[p]}</Text>
+          </TouchableOpacity>))}
+      </View>
+      <Text style={s.karteSub}>LongFast ist die Werkseinstellung fast aller Geräte. Manche Stadtgruppen, etwa in Berlin, nutzen MediumFast. Du hörst nur Geräte mit demselben Profil.</Text>
+      {text ? <Text style={s.hinweis}>{text}</Text> : null}
+    </View>
+  );
+}
+
 /** Kanäle in der Nähe: lädt die geprüfte Liste von meshpresso.app komplett und sortiert hier nach Entfernung.
  *  Der Standort verlässt das Telefon nicht; er kommt aus der Position des eigenen Funkgeräts, falls es eine meldet. */
 function KanaeleNaehe() {
@@ -203,12 +236,7 @@ function KanaeleNaehe() {
     try { const i = await kern.kanalHinzufuegen({ name: k.name, psk: b64(k.psk) }); setText('„' + (k.titel || k.name) + '“ angelegt (Platz ' + i + ').'); }
     catch (e) { setText(e.message); } finally { setArbeit(''); }
   };
-  const umstellen = (g) => Alert.alert('Funkprofil auf ' + PROFIL_ANZEIGE[g.profil] + ' umstellen?',
-    'Dein Funkgerät startet dabei neu. Danach hörst du Geräte, die ' + (kern.lora ? kern.lora.profil : 'das bisherige Profil') + ' nutzen, nicht mehr. Du kannst jederzeit zurückstellen.',
-    [{ text: 'Abbrechen', style: 'cancel' }, { text: 'Umstellen', onPress: () => {
-      try { kern.profilWechseln(g.profil); setText('Funkprofil wird umgestellt. Das Gerät startet neu, Meshpresso verbindet sich danach wieder.'); }
-      catch (e) { setText(e.message); }
-    } }]);
+  const umstellen = (g) => profilFrage(g.profil, setText);
   const verbunden = kern.zustand === 'bereit';
   return (
     <View>
@@ -344,7 +372,7 @@ function Geraet() {
           <Text style={s.karteText}>{kern.ich ? kern.ich.lang + ' (' + kern.ich.id + ')' : ''}</Text>
           {kern.geraet ? <Text style={s.karteSub}>{kern.geraet.hw.replace(/_/g, ' ')} · Firmware {kern.geraet.firmware}</Text> : null}
           <Text style={s.karteSub}>{kern.knoten.size} Knoten · Kanäle: {kern.kanaele.map((k) => k.name).join(', ')}</Text>
-          {kern.lora ? <Text style={s.karteSub}>Funkprofil {kern.lora.profil}</Text> : null}
+          <ProfilWahl />
           <TouchableOpacity style={[s.knopf, { backgroundColor: T.karte, borderWidth: 1, borderColor: T.rand }]} onPress={() => trenne()}><Text style={[s.knopfText, { color: T.text }]}>Trennen</Text></TouchableOpacity>
         </View>) : null}
       <OeffentlichKarte />
@@ -442,6 +470,8 @@ const stilBauer = (T) => ({
   knopf: { backgroundColor: T.akzent, borderRadius: 10, minHeight: 48, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 20, marginTop: 14 }, knopfText: { color: '#fff', fontSize: 16, fontWeight: '600' },
   hinweis: { color: T.sub, fontSize: 13, marginTop: 10, lineHeight: 18 },
   treffer: { flexDirection: 'row', alignItems: 'center', padding: 14, borderRadius: 12, backgroundColor: T.karte, marginTop: 10 },
+  wahl: { flexDirection: 'row', marginTop: 6, marginBottom: 6, borderRadius: 9, borderWidth: 1, borderColor: T.rand, overflow: 'hidden' },
+  wahlFeld: { flex: 1, minHeight: 40, alignItems: 'center', justifyContent: 'center', backgroundColor: T.bg }, wahlText: { color: T.text, fontSize: 15 },
   kleinKnopf: { backgroundColor: T.akzent, borderRadius: 8, minHeight: 34, minWidth: 96, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 12 }, kleinKnopfText: { color: '#fff', fontSize: 14, fontWeight: '600' },
   funk: { flexDirection: 'row', alignItems: 'center', marginHorizontal: 16, marginBottom: 8, paddingVertical: 9, paddingHorizontal: 12, borderRadius: 12, backgroundColor: T.karte },
   funkText: { color: T.text, fontSize: 14, fontWeight: '600' }, funkSub: { color: T.sub, fontSize: 12, marginTop: 2 },

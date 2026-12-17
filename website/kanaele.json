@@ -1,0 +1,20 @@
+{
+  "stand": "2026-12-12",
+  "hinweis": "Nur Kanäle, deren Schlüssel die Gruppe selbst öffentlich bekannt gibt. Jede Gruppe mit Quelle und Prüfdatum.",
+  "gruppen": [
+    {
+      "name": "Berlin Mesh",
+      "gebiet": "Berlin und Umland",
+      "lat": 52.52, "lon": 13.405, "radiusKm": 60,
+      "profil": "MEDIUM_FAST",
+      "hinweis": "Öffentlicher Kanal ist der Hauptkanal ohne Namen mit Standardschlüssel. TEST zum Ausprobieren, SOS nur für Notfälle.",
+      "quelle": "https://codeberg.org/berlinmesh/meshtastic/src/branch/main/CHANNELS.md",
+      "geprueft": "2026-12-12",
+      "kanaele": [
+        { "name": "", "psk": "AQ==", "titel": "Öffentlich", "text": "Alle Geräte mit Standardeinstellung" },
+        { "name": "TEST", "psk": "AQ==", "titel": "TEST", "text": "Test und Ping" },
+        { "name": "SOS", "psk": "AQ==", "titel": "SOS", "text": "Nur für Notfälle, bitte sauber halten" }
+      ]
+    }
+  ]
+}

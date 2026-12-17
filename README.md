@@ -7,6 +7,8 @@ The user interface is in German for now.
 *Deutsch:* Chat für Meshtastic-Funkgeräte, ohne Handynetz und ohne WLAN. Die App verbindet sich per Bluetooth mit
 deinem Funkgerät.
 
+**Get it:** [App Store](https://apps.apple.com/app/meshpresso/id6836974836) (free, iPhone) · Website: [meshpresso.app](https://meshpresso.app)
+
 Tested with the ThinkNode M1 and Heltec V3. On Android the Bluetooth connection is not tested yet.
 
 | Part | Folder | What it does |
@@ -15,6 +17,7 @@ Tested with the ThinkNode M1 and Heltec V3. On Android the Bluetooth connection 
 | App | `app` | Expo / React Native for iOS and Android |
 | Web chat and bridge | `webchat` | Node service with a radio on USB or Wi-Fi, web interface, WebSocket bridge for the app |
 | Container | `bruecke` | Dockerfile for running the bridge, for example on a Raspberry Pi |
+| Website | `website` | meshpresso.app: start page, help, privacy policy, and `kanaele.json`, the curated list behind "Kanäle in der Nähe" (only channels whose keys the group itself publishes) |
 
 ## Try it
 

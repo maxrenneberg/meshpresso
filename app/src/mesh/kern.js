@@ -42,6 +42,10 @@ export function signalStufe(snr) {
 export class MeshKern {
   /** speicher: { lade(name) → Promise<any>, sichere(name, wert) → Promise } (AsyncStorage in der App, Datei im Webchat) */
   constructor({ speicher = null, protokoll = null } = {}) {
+    this.art = 'meshtastic';
+    this.netz = 'Meshtastic';
+    /** Was die Oberfläche anbieten darf (der MeshCore-Kern schaltet hier einiges ab) */
+    this.kann = { reaktionen: true, antworten: true, profil: true, kanaeleNaehe: true, advert: false };
     this.speicher = speicher;
     this.extProtokoll = protokoll;
     this.transport = null;
@@ -504,6 +508,19 @@ export class MeshKern {
   }
 
   // ---- Abfragen für die Oberfläche --------------------------------------------------------------------------------
+  // Die folgenden Abfragen gibt es gleich im MeshCore-Kern (mckern.js); die Oberfläche fragt nur darüber, nie nach der Art.
+  kennung(num) { return knotenId(num); }
+  direktSchluessel(num) { return chatSchluessel('direkt', num); }
+  /** Name des Absenders einer Nachricht */
+  absender(n) { return this.name(n.von); }
+  /** An wen ginge „Direkt an …“ aus einer Kanalnachricht? */
+  direktZiel(n) { return n.von || null; }
+  /** Höchste Textlänge in Byte für dieses Ziel */
+  textMax() { return TEXT_MAX_BYTES - this.praefixBytes(); }
+  /** Zustand einer eigenen Nachricht in Worten (für die Nachrichten-Info) */
+  statusText(n) {
+    return { wartet: 'wird gesendet', gesendet: 'gesendet, Nachbar hat weitergeleitet', zugestellt: 'vom Empfänger bestätigt', unbestaetigt: 'gesendet, keine Weiterleitung gehört', fehler: 'nicht gesendet' }[n.status] || n.status;
+  }
   name(num) {
     if (this.ich && num === this.ich.num) return 'Ich';
     const k = this.knoten.get(num >>> 0);

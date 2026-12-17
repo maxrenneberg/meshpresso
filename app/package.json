@@ -21,11 +21,10 @@
     "android": "expo start --android",
     "ios": "expo start --ios",
     "web": "expo start --web",
-    "test": "node --no-warnings test/kern.test.mjs"
+    "test": "node --no-warnings test/kern.test.mjs && node --no-warnings test/mckern.test.mjs"
   },
   "private": true,
   "overrides": {
     "expo-font": "~57.0.4"
-  },
-  "license": "GPL-3.0-only"
+  }
 }

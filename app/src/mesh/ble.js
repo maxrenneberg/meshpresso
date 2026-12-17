@@ -1,17 +1,19 @@
-// Bluetooth-Übertragung (react-native-ble-plx) für den Meshtastic-Kern.
+// Bluetooth-Übertragung (react-native-ble-plx) für den Meshtastic-Kern; die Gerätesuche findet auch MeshCore (Übertragung: mcble.js).
 // Meshtastic-Dienst: toRadio schreiben, fromRadio lesen bis leer, fromNum meldet neue Pakete.
 // Beim ersten Zugriff fragt iOS nach der Kopplungs-PIN (steht auf dem Display des Geräts).
 import { PermissionsAndroid, Platform } from 'react-native';
 import { BleManager, State } from 'react-native-ble-plx';
 import { zuBase64, ausBase64 } from './utf8.js';
+import { DIENST, geraeteArt, NETZNAME } from './geraeteart.js';
 
-export const DIENST = '6ba1b218-15a8-461f-9fa8-5dcae273eafd';
+export { DIENST };
 const TO_RADIO = 'f75c76d2-129e-4dad-a1dd-7866124401e7';
 const FROM_RADIO = '2c55e69e-4993-11ed-b878-0242ac120002';
 const FROM_NUM = 'ed9da18c-a800-4f66-a670-aa7547e34453';
 
 let manager = null;
-const mgr = () => (manager || (manager = new BleManager()));
+/** Ein BleManager für die ganze App (auch mcble.js benutzt ihn) */
+export const mgr = () => (manager || (manager = new BleManager()));
 const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** Android fragt Bluetooth-Rechte zur Laufzeit ab (ab Android 12 Suchen/Verbinden, davor Standort). iOS: immer true. */
@@ -38,19 +40,20 @@ export async function warteAufBluetooth(log, frist = 8000) {
   });
 }
 
-/** Sucht Meshtastic-Geräte. aufTreffer({ id, name, rssi }) je neuem Gerät; gibt stop() zurück. Zählt alle gesehenen Geräte mit. */
+/** Sucht Meshtastic- und MeshCore-Geräte. aufTreffer({ id, name, rssi, art, vermutet }) je neuem Gerät, art: 'meshtastic' | 'meshcore';
+ *  gibt stop() zurück. Zählt alle gesehenen Geräte mit. */
 export function sucheGeraete(aufTreffer, log, aufZaehler) {
   const m = mgr(); const gesehen = new Map(); let alle = 0;
   m.startDeviceScan(null, { allowDuplicates: false }, (fehler, geraet) => {
     if (fehler) { log('Suche: Fehler ' + fehler.message); return; }
     alle++;
-    const istMesh = (geraet.serviceUUIDs || []).some((u) => u.toLowerCase() === DIENST);
+    const funk = geraeteArt(geraet.serviceUUIDs, geraet.name || geraet.localName);
     if (aufZaehler) aufZaehler(alle);
-    if (!istMesh) return;
+    if (!funk) return;
     if (gesehen.has(geraet.id)) return;
-    const t = { id: geraet.id, name: geraet.name || geraet.localName || 'Meshtastic', rssi: geraet.rssi };
+    const t = { id: geraet.id, name: geraet.name || geraet.localName || NETZNAME[funk.art], rssi: geraet.rssi, art: funk.art, vermutet: funk.vermutet };
     gesehen.set(geraet.id, t);
-    log('Gefunden: ' + t.name + ' (' + t.rssi + ' dBm)');
+    log('Gefunden: ' + t.name + ' (' + NETZNAME[t.art] + (t.vermutet ? ', vermutet' : '') + ', ' + t.rssi + ' dBm)');
     aufTreffer(t);
   });
   return () => { try { m.stopDeviceScan(); } catch (e) { /* schon gestoppt */ } };

@@ -1,5 +1,6 @@
 // Ein Chat (Kanal oder Direktnachricht): Blasen, Haken, Antworten per Wischen,
-// Reaktionen, Emoji-Katalog. Unter der Haube Meshtastic: höchstens 200 Byte je Nachricht, keine Anhänge.
+// Reaktionen, Emoji-Katalog. Unter der Haube Meshtastic (höchstens 200 Byte je Nachricht) oder MeshCore (160 Byte, ohne Antworten
+// und Reaktionen – kern.kann sagt, was es gibt). Keine Anhänge.
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   View, Text, TextInput, TouchableOpacity, FlatList, ScrollView, Modal, Pressable, Animated, PanResponder,
@@ -12,7 +13,6 @@ import * as Clipboard from 'expo-clipboard';
 import { useStile, useThema, avatarFarbe } from './thema';
 import EMOJI from './emoji';
 import { kern, useKern } from './kernInstanz';
-import { TEXT_MAX_BYTES, knotenId } from './mesh/kern';
 import { utf8Laenge } from './mesh/utf8';
 
 export const REAKTIONEN = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
@@ -89,24 +89,24 @@ export function EmojiKatalog({ waehle, hoehe = 280 }) {
 // Nur Emojis (bis 12 Zeichen) groß zeigen wie WhatsApp. Als RegExp-Aufruf, damit eine Engine ohne \p{…} nicht beim Laden scheitert.
 const NUR_EMOJI = (() => { try { return new RegExp('^(\\p{Extended_Pictographic}|\\p{Emoji_Component}|\\u200d|\\ufe0f|\\s){1,12}$', 'u'); } catch (e) { return null; } })();
 
-function Blase({ n, gruppe, zitat, onAntwort, onLang, onWiederholen, onVerwerfen, onReaktion, ich }) {
+function Blase({ n, gruppe, zitat, antwortbar, onAntwort, onLang, onWiederholen, onVerwerfen, onReaktion, ich }) {
   const T = useThema(); const s = useStile(stilBauer);
   const x = useRef(new Animated.Value(0)).current;
   const pan = useMemo(() => PanResponder.create({
-    onMoveShouldSetPanResponder: (_, g) => g.dx > 12 && Math.abs(g.dx) > Math.abs(g.dy) * 2,
+    onMoveShouldSetPanResponder: (_, g) => antwortbar && g.dx > 12 && Math.abs(g.dx) > Math.abs(g.dy) * 2,
     onPanResponderMove: (_, g) => x.setValue(Math.max(0, Math.min(70, g.dx))),
     onPanResponderRelease: (_, g) => { Animated.spring(x, { toValue: 0, useNativeDriver: true }).start(); if (g.dx > 50) onAntwort(); },
     onPanResponderTerminate: () => Animated.spring(x, { toValue: 0, useNativeDriver: true }).start(),
-  }), [onAntwort, x]);
+  }), [onAntwort, x, antwortbar]);
   const meins = n.meins;
   const nurEmoji = !!NUR_EMOJI && NUR_EMOJI.test(n.text || '') && !/[0-9#*]/.test(n.text || '');
   return (
     <Animated.View style={[s.blaseZeile, meins ? s.rechts : s.links, { transform: [{ translateX: x }] }]} {...pan.panHandlers}>
       <TouchableOpacity activeOpacity={0.85} onLongPress={onLang} delayLongPress={300} style={[s.blaseBox, meins ? s.boxIch : s.boxDu, T.schatten]} testID="blase">
-        {gruppe && !meins ? <Text style={[s.absender, { color: avatarFarbe(knotenId(n.von)) }]}>{kern.name(n.von)}</Text> : null}
+        {gruppe && !meins ? <Text style={[s.absender, { color: avatarFarbe(n.vonName || kern.kennung(n.von)) }]}>{n.unbestaetigterAbsender ? '~ ' : ''}{kern.absender(n)}</Text> : null}
         {zitat ? (
           <View style={s.zitat}><View style={s.zitatBalken} /><View style={{ flex: 1 }}>
-            <Text style={s.zitatName} numberOfLines={1}>{zitat.meins ? 'Du' : kern.name(zitat.von)}</Text>
+            <Text style={s.zitatName} numberOfLines={1}>{zitat.meins ? 'Du' : kern.absender(zitat)}</Text>
             <Text style={s.zitatText} numberOfLines={2}>{zitat.text}</Text></View></View>) : n.antwortAuf ? (
           <View style={s.zitat}><View style={s.zitatBalken} /><Text style={[s.zitatText, { flex: 1 }]}>Antwort auf eine ältere Nachricht</Text></View>) : null}
         <Text style={[s.text, nurEmoji && { fontSize: 38, lineHeight: 46 }]} selectable={false}>{n.text}</Text>
@@ -152,7 +152,8 @@ export default function Chat({ chat, zurueck, oeffneKnoten }) {
   const gruppe = chat.art === 'kanal';
   const ich = kern.ich ? kern.ich.num : 0;
   const bytes = utf8Laenge(text.trim());
-  const MAX = TEXT_MAX_BYTES - kern.praefixBytes();
+  const ziel = chat.art === 'kanal' ? { art: 'kanal', index: chat.index } : { art: 'direkt', num: chat.num };
+  const MAX = kern.textMax(ziel);
   const zuLang = bytes > MAX;
   const verbunden = kern.zustand === 'bereit';
 
@@ -170,7 +171,6 @@ export default function Chat({ chat, zurueck, oeffneKnoten }) {
   }, [liste, liste.length, kern.version]);
   const finde = (id) => (id ? liste.find((x) => x.id === id) : null);
 
-  const ziel = chat.art === 'kanal' ? { art: 'kanal', index: chat.index } : { art: 'direkt', num: chat.num };
   const senden = () => {
     const t = text.trim(); if (!t || zuLang) return;
     try {
@@ -202,11 +202,11 @@ export default function Chat({ chat, zurueck, oeffneKnoten }) {
       {!verbunden ? <Text style={s.banner}>Funkgerät nicht verbunden – Nachrichten werden erst nach dem Verbinden gesendet.</Text> : null}
       <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined} keyboardVerticalOffset={0}>
         <FlatList inverted data={zeilen} extraData={kern.version} keyExtractor={(z) => z.key} keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingVertical: 8 }}
-          ListEmptyComponent={<View style={{ transform: [{ scaleY: -1 }] }}><Text style={s.leer}>{gruppe ? 'Noch keine Nachrichten in diesem Kanal. Was du schreibst, geht per Funk an alle Geräte mit diesem Kanal.' : 'Noch keine Nachrichten. Direktnachrichten sind Ende-zu-Ende verschlüsselt, wenn beide Geräte die Schlüssel kennen.'}</Text></View>}
+          ListEmptyComponent={<View style={{ transform: [{ scaleY: -1 }] }}><Text style={s.leer}>{gruppe ? 'Noch keine Nachrichten in diesem Kanal. Was du schreibst, geht per Funk an alle Geräte mit diesem Kanal.' : (kern.art === 'meshcore' ? 'Noch keine Nachrichten. Direktnachrichten sind Ende-zu-Ende verschlüsselt und gehen nur an Kontakte deines Funkgeräts.' : 'Noch keine Nachrichten. Direktnachrichten sind Ende-zu-Ende verschlüsselt, wenn beide Geräte die Schlüssel kennen.')}</Text></View>}
           renderItem={({ item }) => item.trenner ? (
             <View style={s.datumWrap}><Text style={s.datum}>{tagLabel(item.zeit)}</Text></View>
           ) : (
-            <Blase n={item.n} gruppe={gruppe} zitat={finde(item.n.antwortAuf)} ich={ich}
+            <Blase n={item.n} gruppe={gruppe} zitat={finde(item.n.antwortAuf)} ich={ich} antwortbar={kern.kann.antworten}
               onAntwort={() => { setAntwort(item.n); eingabe.current && eingabe.current.focus(); }}
               onLang={() => { Haptics.selectionAsync().catch(() => {}); setMenue(item.n); }}
               onWiederholen={() => kern.wiederhole(chat.schluessel, item.n.id)}
@@ -215,7 +215,7 @@ export default function Chat({ chat, zurueck, oeffneKnoten }) {
           )} />
         {antwort ? (
           <View style={s.vorschau}><View style={s.zitatBalken} /><View style={{ flex: 1 }}>
-            <Text style={s.zitatName}>{antwort.meins ? 'Du' : kern.name(antwort.von)}</Text>
+            <Text style={s.zitatName}>{antwort.meins ? 'Du' : kern.absender(antwort)}</Text>
             <Text style={s.zitatText} numberOfLines={1}>{antwort.text}</Text></View>
             <TouchableOpacity onPress={() => setAntwort(null)} hitSlop={10} accessibilityLabel="Antwort verwerfen"><Text style={s.schliessen}>✕</Text></TouchableOpacity></View>) : null}
         {fehler ? <Text style={[s.banner, { color: T.rot }]} onPress={() => setFehler('')}>{fehler}</Text> : null}
@@ -237,14 +237,15 @@ export default function Chat({ chat, zurueck, oeffneKnoten }) {
         <Pressable style={s.dunkel} onPress={() => setMenue(null)}>
           {menue ? (
             <Pressable style={s.menue} onPress={() => {}}>
-              <View style={s.reaktionsLeiste}>
-                {REAKTIONEN.map((e) => (
-                  <TouchableOpacity key={e} onPress={() => reagiere(menue, e)} style={s.reaktionsKnopf} accessibilityLabel={'Mit ' + e + ' reagieren'}><Text style={{ fontSize: 28 }} allowFontScaling={false}>{e}</Text></TouchableOpacity>))}
-                <TouchableOpacity onPress={() => { setReaktionsKatalog(menue); setMenue(null); }} style={s.reaktionsKnopf} accessibilityLabel="Weitere Emojis"><Ionicons name="add-circle-outline" size={30} color={T.sub} /></TouchableOpacity>
-              </View>
-              <MenueZeile symbol="arrow-undo-outline" text="Antworten" onPress={() => { setAntwort(menue); setMenue(null); setTimeout(() => eingabe.current && eingabe.current.focus(), 250); }} />
+              {kern.kann.reaktionen ? (
+                <View style={s.reaktionsLeiste}>
+                  {REAKTIONEN.map((e) => (
+                    <TouchableOpacity key={e} onPress={() => reagiere(menue, e)} style={s.reaktionsKnopf} accessibilityLabel={'Mit ' + e + ' reagieren'}><Text style={{ fontSize: 28 }} allowFontScaling={false}>{e}</Text></TouchableOpacity>))}
+                  <TouchableOpacity onPress={() => { setReaktionsKatalog(menue); setMenue(null); }} style={s.reaktionsKnopf} accessibilityLabel="Weitere Emojis"><Ionicons name="add-circle-outline" size={30} color={T.sub} /></TouchableOpacity>
+                </View>) : null}
+              {kern.kann.antworten ? <MenueZeile symbol="arrow-undo-outline" text="Antworten" onPress={() => { setAntwort(menue); setMenue(null); setTimeout(() => eingabe.current && eingabe.current.focus(), 250); }} /> : null}
               <MenueZeile symbol="copy-outline" text="Kopieren" onPress={() => { Clipboard.setStringAsync(menue.text).catch(() => {}); setMenue(null); }} />
-              {!menue.meins && gruppe ? <MenueZeile symbol="chatbubble-outline" text={'Direkt an ' + kern.name(menue.von)} onPress={() => { const v = menue.von; setMenue(null); oeffneKnoten && oeffneKnoten(v, true); }} /> : null}
+              {!menue.meins && gruppe && kern.direktZiel(menue) ? <MenueZeile symbol="chatbubble-outline" text={'Direkt an ' + kern.absender(menue)} onPress={() => { const v = kern.direktZiel(menue); setMenue(null); oeffneKnoten && oeffneKnoten(v, true); }} /> : null}
               <Text style={s.menueInfo}>{infoText(menue)}</Text>
             </Pressable>) : null}
         </Pressable>
@@ -263,13 +264,13 @@ export default function Chat({ chat, zurueck, oeffneKnoten }) {
 function infoText(n) {
   const teile = [(n.meins ? 'Gesendet ' : 'Empfangen ') + datum(n.zeit) + ' ' + uhr(n.zeit)];
   if (!n.meins) {
-    teile.push('von ' + knotenId(n.von));
+    teile.push(n.unbestaetigterAbsender ? 'Absender laut Nachrichtentext: ' + kern.absender(n) + ' (nicht überprüfbar)' : 'von ' + kern.kennung(n.von));
     if (n.snr !== null && n.snr !== undefined) teile.push('Signal ' + n.snr + ' dB');
     if (n.hops !== null && n.hops !== undefined) teile.push(n.hops === 0 ? 'direkt empfangen' : 'über ' + n.hops + ' Hop' + (n.hops > 1 ? 's' : ''));
     if (n.pki) teile.push('Ende-zu-Ende verschlüsselt');
     if (n.mqtt) teile.push('über das Internet (MQTT)');
   } else {
-    teile.push({ wartet: 'wird gesendet', gesendet: 'gesendet, Nachbar hat weitergeleitet', zugestellt: 'vom Empfänger bestätigt', unbestaetigt: 'gesendet, keine Weiterleitung gehört', fehler: 'nicht gesendet' }[n.status] || n.status);
+    teile.push(kern.statusText(n));
   }
   teile.push(utf8Laenge(n.text) + ' Byte');
   return teile.join(' · ');

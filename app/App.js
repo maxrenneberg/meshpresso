@@ -1,4 +1,5 @@
-// Meshpresso – Chat über Meshtastic. Drei Reiter: Chats, Knoten, Funkgerät. Ein Chat öffnet sich darüber.
+// Meshpresso – Chat über Meshtastic und MeshCore. Drei Reiter: Chats, Knoten, Funkgerät. Ein Chat öffnet sich darüber.
+// Welches Netz gerade läuft, steckt im aktiven Kern (kernInstanz.js); gefragt wird nur nach kern.kann und kern.netz.
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { View, Text, TextInput, TouchableOpacity, FlatList, ScrollView, StyleSheet, ActivityIndicator, AppState, Share, Switch, KeyboardAvoidingView, Platform, Alert } from 'react-native';
 import * as Notifications from 'expo-notifications';
@@ -8,8 +9,8 @@ import { Ionicons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import Chat, { listenZeit, StatusZeichen, uhr } from './src/Chat';
 import { useStile, useThema, avatarFarbe, initiale } from './src/thema';
-import { kern, geladen, useKern } from './src/kernInstanz';
-import { chatSchluessel, knotenId } from './src/mesh/kern';
+import { kern, geladen, useKern, beiKernwechsel } from './src/kernInstanz';
+import { NETZNAME } from './src/mesh/geraeteart';
 import { warteAufBluetooth, sucheGeraete } from './src/mesh/ble';
 import { automatisch, jetztVerbinden, verbindeFunkgeraet, verbindeUeberBruecke, trenne, aktuelleArt, ladeBruecke, sichereBruecke, brueckeEingerichtet, meldeBenachrichtigungen, protokollAnBruecke, chatAusBenachrichtigung } from './src/verbindung';
 import appJson from './app.json';
@@ -38,6 +39,8 @@ function Haupt() {
     })();
     return () => { lebt = false; };
   }, []);
+  // Anderes Funknetz gewählt (anderer Kern): ein offener Chat gehört zum alten und wird geschlossen
+  useEffect(() => beiKernwechsel(() => setOffen(null)), []);
   // Zurück im Vordergrund und getrennt: neu verbinden
   useEffect(() => {
     const sub = AppState.addEventListener('change', (st) => {
@@ -50,7 +53,7 @@ function Haupt() {
     const oeffneSchluessel = async (schl) => {
       if (!schl) return; await geladen;
       const c = kern.chatListe().find((x) => x.schluessel === schl);
-      if (c) setOffen(c); else if (schl.startsWith('d:')) oeffneDirekt(Number(schl.slice(2)) >>> 0);
+      if (c) setOffen(c); else if (schl.startsWith('d:')) oeffneDirekt(Number(schl.slice(2)));
     };
     Notifications.getLastNotificationResponseAsync().then((a) => oeffneSchluessel(chatAusBenachrichtigung(a))).catch(() => {});
     const sub = Notifications.addNotificationResponseReceivedListener((a) => oeffneSchluessel(chatAusBenachrichtigung(a)));
@@ -58,7 +61,7 @@ function Haupt() {
   }, []);
 
   const oeffneDirekt = (num) => {
-    const s2 = chatSchluessel('direkt', num);
+    const s2 = kern.direktSchluessel(num);
     setOffen({ schluessel: s2, art: 'direkt', num, titel: kern.name(num) });
   };
 
@@ -155,7 +158,7 @@ function OeffentlichKarte({ klein }) {
   const [text, setText] = useState('');
   if (kern.zustand !== 'bereit' || kern.hatOeffentlich()) return text && !klein ? <Text style={[s.hinweis, { paddingHorizontal: 16 }]}>{text}</Text> : null;
   const anlegen = () => Alert.alert('Öffentlichen Kanal hinzufügen?',
-    'Im öffentlichen Kanal lesen alle Meshtastic-Geräte in Reichweite mit. Deine bisherigen Kanäle bleiben, wie sie sind.' + (aktuelleArt() === 'bruecke' ? ' Der Kanal wird auf dem Funkgerät zu Hause angelegt.' : ''),
+    'Im öffentlichen Kanal lesen alle ' + kern.netz + '-Geräte in Reichweite mit. Deine bisherigen Kanäle bleiben, wie sie sind.' + (aktuelleArt() === 'bruecke' ? ' Der Kanal wird auf dem Funkgerät zu Hause angelegt.' : ''),
     [{ text: 'Abbrechen', style: 'cancel' }, { text: 'Hinzufügen', onPress: async () => {
       setLaeuft(true); setText('');
       try { const i = await kern.oeffentlichHinzufuegen(); setText('Öffentlicher Kanal angelegt (Platz ' + i + ').'); }
@@ -164,7 +167,7 @@ function OeffentlichKarte({ klein }) {
   return (
     <View style={[s.karte, { marginTop: klein ? 4 : 12, marginBottom: 8 }]}>
       <Text style={s.karteText}>Kein öffentlicher Kanal</Text>
-      <Text style={s.karteSub}>Dein Funkgerät hat nur private Kanäle. Im öffentlichen Kanal erreichst du alle Meshtastic-Geräte in der Nähe.</Text>
+      <Text style={s.karteSub}>Dein Funkgerät hat nur private Kanäle. Im öffentlichen Kanal erreichst du alle {kern.netz}-Geräte in der Nähe.</Text>
       <TouchableOpacity style={s.knopf} onPress={anlegen} disabled={laeuft} testID="oeffentlich">
         {laeuft ? <ActivityIndicator color="#fff" /> : <Text style={s.knopfText}>Öffentlichen Kanal hinzufügen</Text>}</TouchableOpacity>
       {text ? <Text style={[s.hinweis, { color: T.rot }]}>{text}</Text> : null}
@@ -301,7 +304,7 @@ function ChatListe({ oeffne, zuKnoten }) {
               <View style={{ flexDirection: 'row', alignItems: 'center', flex: 1 }}>
                 {c.letzte && c.letzte.meins ? <StatusZeichen n={c.letzte} /> : null}
                 <Text style={[s.zeileSub, { flex: 1, marginLeft: c.letzte && c.letzte.meins ? 4 : 0 }]} numberOfLines={1}>
-                  {c.letzte ? (c.art === 'kanal' && !c.letzte.meins ? kern.name(c.letzte.von) + ': ' : '') + c.letzte.text : c.art === 'kanal' ? (c.oeffentlich ? 'Öffentlicher Kanal' : 'Privater Kanal') : ''}</Text>
+                  {c.letzte ? (c.art === 'kanal' && !c.letzte.meins ? kern.absender(c.letzte) + ': ' : '') + c.letzte.text : c.art === 'kanal' ? (c.oeffentlich ? 'Öffentlicher Kanal' : 'Privater Kanal') : ''}</Text>
               </View>
               {c.ungelesen ? <View style={s.blase}><Text style={s.blaseText}>{c.ungelesen}</Text></View> : null}
             </View>
@@ -329,7 +332,7 @@ function KnotenListe({ oeffne }) {
           <Avatar name={k.lang || k.id} />
           <View style={{ flex: 1 }}>
             <View style={s.zeileOben}><Text style={s.zeileName} numberOfLines={1}>{k.lang || k.id}</Text>{k.zuletzt ? <Text style={s.zeileZeit}>{listenZeit(k.zuletzt)}</Text> : null}</View>
-            <Text style={s.zeileSub} numberOfLines={1}>{[k.kurz, k.hops === 0 ? 'direkt' : k.hops !== undefined ? k.hops + (k.hops === 1 ? ' Hop' : ' Hops') : null, k.snr ? 'Signal ' + String(Math.round(k.snr * 10) / 10).replace('.', ',') + ' dB' + (k.rssi ? ', ' + k.rssi + ' dBm' : '') : null, k.akku ? 'Akku ' + Math.min(100, k.akku) + ' %' : null, k.hw ? k.hw.replace(/_/g, ' ') : null, k.nichtAnschreibbar ? 'nimmt keine Nachrichten an' : null].filter(Boolean).join(' · ')}</Text>
+            <Text style={s.zeileSub} numberOfLines={1}>{[k.kurz, k.hops === 0 ? 'direkt' : k.hops !== undefined ? k.hops + (k.hops === 1 ? ' Hop' : ' Hops') : null, k.snr ? 'Signal ' + String(Math.round(k.snr * 10) / 10).replace('.', ',') + ' dB' + (k.rssi ? ', ' + k.rssi + ' dBm' : '') : null, k.akku ? 'Akku ' + Math.min(100, k.akku) + ' %' : null, k.hw ? k.hw.replace(/_/g, ' ') : null, k.nichtAnschreibbar ? 'nimmt keine Nachrichten an' : null, k.nichtImGeraet ? 'gehört, noch kein Kontakt im Funkgerät' : null].filter(Boolean).join(' · ')}</Text>
           </View>
         </TouchableOpacity>
       )} />
@@ -354,7 +357,7 @@ function Geraet() {
   useEffect(() => () => stopp.current && stopp.current(), []);
   const waehle = async (t) => {
     if (stopp.current) { stopp.current(); stopp.current = null; } setSuche(false);
-    try { await verbindeFunkgeraet(t.id); } catch (e) { setFehler('Verbinden fehlgeschlagen: ' + e.message); }
+    try { await verbindeFunkgeraet(t.id, t.art); } catch (e) { setFehler('Verbinden fehlgeschlagen: ' + e.message); }
   };
   const [meldung, setMeldung] = useState('');
   const sendeLog = async () => {
@@ -370,25 +373,26 @@ function Geraet() {
       {kern.zustand === 'bereit' ? (
         <View style={s.karte}>
           <Text style={s.karteText}>{kern.ich ? kern.ich.lang + ' (' + kern.ich.id + ')' : ''}</Text>
-          {kern.geraet ? <Text style={s.karteSub}>{kern.geraet.hw.replace(/_/g, ' ')} · Firmware {kern.geraet.firmware}</Text> : null}
+          {kern.geraet ? <Text style={s.karteSub}>{kern.netz} · {kern.geraet.hw.replace(/_/g, ' ')} · Firmware {kern.geraet.firmware}</Text> : null}
           <Text style={s.karteSub}>{kern.knoten.size} Knoten · Kanäle: {kern.kanaele.map((k) => k.name).join(', ')}</Text>
-          <ProfilWahl />
+          {kern.kann.profil ? <ProfilWahl /> : kern.lora ? <Text style={s.karteSub}>Funk: {kern.lora.profil}</Text> : null}
+          {kern.kann.advert ? <AdvertKnopf /> : null}
           <TouchableOpacity style={[s.knopf, { backgroundColor: T.karte, borderWidth: 1, borderColor: T.rand }]} onPress={() => trenne()}><Text style={[s.knopfText, { color: T.text }]}>Trennen</Text></TouchableOpacity>
         </View>) : null}
       <OeffentlichKarte />
       <View style={{ paddingHorizontal: 16 }}>
         <TouchableOpacity style={s.knopf} onPress={starte} disabled={suche} testID="suchen">
           {suche ? <ActivityIndicator color="#fff" /> : <Text style={s.knopfText}>Funkgerät suchen</Text>}</TouchableOpacity>
-        {suche || gesehen ? <Text style={s.hinweis}>{gesehen} Bluetooth-Geräte gesehen, {treffer.length} davon Meshtastic</Text> : null}
+        {suche || gesehen ? <Text style={s.hinweis}>{gesehen} Bluetooth-Geräte gesehen, {treffer.length} davon Funkgeräte (Meshtastic oder MeshCore)</Text> : null}
         {fehler ? <Text style={[s.hinweis, { color: T.rot }]}>{fehler}</Text> : null}
         {treffer.map((t) => (
           <TouchableOpacity key={t.id} style={s.treffer} onPress={() => waehle(t)} testID="treffer">
             <Ionicons name="radio" size={22} color={T.akzent} style={{ marginRight: 12 }} />
-            <View style={{ flex: 1 }}><Text style={s.zeileName}>{t.name}</Text><Text style={s.zeileSub}>{t.rssi} dBm</Text></View>
+            <View style={{ flex: 1 }}><Text style={s.zeileName}>{t.name}</Text><Text style={s.zeileSub}>{NETZNAME[t.art] || 'Meshtastic'}{t.vermutet ? ' (vermutet)' : ''} · {t.rssi} dBm</Text></View>
             <Ionicons name="chevron-forward" size={20} color={T.sub} /></TouchableOpacity>))}
-        <Text style={s.hinweis}>Beim ersten Verbinden fragt das Telefon nach einer PIN. Sie steht auf dem Display des Funkgeräts.</Text>
+        <Text style={s.hinweis}>Beim ersten Verbinden fragt das Telefon nach einer PIN. Sie steht auf dem Display des Funkgeräts. MeshCore-Geräte ohne Display haben ab Werk die PIN 123456.</Text>
       </View>
-      <KanaeleNaehe />
+      {kern.kann.kanaeleNaehe ? <KanaeleNaehe /> : null}
       <BrueckeKarte />
       <View style={[s.kopf, { marginTop: 12, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }]}>
         <Text style={[s.h1, { fontSize: 18 }]}>Protokoll</Text>
@@ -401,6 +405,26 @@ function Geraet() {
       <Text style={[s.hinweis, { paddingHorizontal: 16, marginTop: 0, marginBottom: 6 }]}>Meshpresso {VERSION}</Text>
       <Text style={s.log} selectable>{kern.logZeilen.slice(-80).reverse().map((z) => uhr(z.zeit) + '  ' + z.text + (z.daten ? ' ' + JSON.stringify(z.daten) : '')).join('\n')}</Text>
     </ScrollView>
+  );
+}
+
+/** MeshCore: eigenes Advert senden, damit andere Geräte dieses als Kontakt kennenlernen (ohne Kontakt keine Direktnachricht). */
+function AdvertKnopf() {
+  const T = useThema(); const s = useStile(stilBauer);
+  const [laeuft, setLaeuft] = useState(false);
+  const [text, setText] = useState('');
+  const senden = async () => {
+    setLaeuft(true); setText('');
+    try { await kern.sendeAdvert(true); setText('Gesendet. Andere MeshCore-Geräte können dich jetzt als Kontakt aufnehmen.'); }
+    catch (e) { setText('Nicht gesendet: ' + e.message); } finally { setLaeuft(false); }
+  };
+  return (
+    <View style={{ marginTop: 10 }}>
+      <Text style={s.karteSub}>Direktnachrichten gehen nur an Kontakte. Ein Kontakt entsteht, wenn dein Funkgerät das andere gehört hat – und umgekehrt.</Text>
+      <TouchableOpacity style={[s.knopf, { backgroundColor: T.karte, borderWidth: 1, borderColor: T.rand }]} onPress={senden} disabled={laeuft} testID="advert">
+        {laeuft ? <ActivityIndicator color={T.akzent} /> : <Text style={[s.knopfText, { color: T.text }]}>Im Netz bekannt machen</Text>}</TouchableOpacity>
+      {text ? <Text style={s.hinweis}>{text}</Text> : null}
+    </View>
   );
 }
 
@@ -428,7 +452,7 @@ function BrueckeKarte() {
   return (
     <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <View style={[s.kopf, { marginTop: 12 }]}><Text style={[s.h1, { fontSize: 18 }]}>Brücke</Text>
-        <Text style={s.sub}>Ohne eigenes Funkgerät in Reichweite chattest du übers Internet über das Funkgerät zu Hause. Die Brücke meldet neue Nachrichten auch, wenn die App zu ist.</Text></View>
+        <Text style={s.sub}>Ohne eigenes Funkgerät in Reichweite chattest du übers Internet über das Funkgerät zu Hause. Die Brücke meldet neue Nachrichten auch, wenn die App zu ist.{kern.art === 'meshtastic' ? '' : ' Die Brücke spricht Meshtastic: Beim Verbinden wechselt Meshpresso zu deinen Meshtastic-Chats.'}</Text></View>
       <View style={s.karte}>
         <Text style={s.feldName}>Adresse</Text>
         <TextInput style={s.feld} value={b.adresse} onChangeText={(v) => aendere('adresse', v)} autoCapitalize="none" autoCorrect={false} keyboardType="url" placeholder="https://…" placeholderTextColor={T.grau} />

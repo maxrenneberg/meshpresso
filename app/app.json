@@ -2,13 +2,13 @@
   "expo": {
     "name": "Meshpresso",
     "slug": "maschenpost",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
     "ios": {
       "bundleIdentifier": "com.nautilus.maschenpost",
-      "buildNumber": "10",
+      "buildNumber": "11",
       "supportsTablet": false,
       "appleTeamId": "WBS2V3J6V7",
       "infoPlist": {
@@ -24,7 +24,7 @@
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
-      "versionCode": 3
+      "versionCode": 4
     },
     "plugins": [
       [
